@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to this fork of listmonk-mcp. Format:
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). 0.5.0 is the first
+public release; its changes are relative to 0.4.1.
+
+## [0.5.0] - 2026-12-23
+
+### Before you upgrade
+
+- Pull the image from `ghcr.io/take-back-control/listmonk-mcp`. Its version tags have no leading `v`: `0.5.0`.
+- Drop the `--config` (`-c`) option, or the server does not start. The file was read and then ignored; set the `LISTMONK_MCP_*` environment variables.
+- Delete `LISTMONK_MCP_LOG_LEVEL`, `LISTMONK_MCP_DEBUG` and `LISTMONK_MCP_SERVER_NAME`. They never had an effect; `--debug` turns on debug logging.
+- Take the tools listed under "Removed" out of client allowlists and prompts.
+
+### Added
+
+- `get_subscriber_by_email`, so an assistant can find a subscriber's ID.
+- Every tool tells the client whether it only reads, overwrites or deletes data, is safe to repeat, or reaches other people.
+
+### Changed
+
+- `blocklist_bounced_subscribers` takes no `bounce_ids` and blocklists every subscriber with a bounce record. Use `blocklist_subscribers` for selected ones.
+- `delete_bounces` needs at least one ID. No IDs used to mean all bounces.
+- A scheduled campaign cannot be edited, so its subject, body and lists stay as approved. Set it to `draft` first. Template edits are not checked.
+- `update_setting` refuses `smtp`, `messengers`, `security.*`, `appearance.admin.*` and `appearance.public.custom_js`. Change those in the Listmonk admin UI.
+- A failed Listmonk request is returned as an MCP error (`isError`) and counts as `error` in `listmonk_mcp_tool_calls_total`.
+
+### Removed
+
+- `send_transactional_email`, `subscriber_send_optin`, `import_subscribers`, `stop_import` and `test_smtp_settings`, which were always refused. Use the Listmonk admin UI.
+- `rename_media`, which Listmonk does not support. Upload the file under the new name and delete the old one.
+- `preview_existing_template`. `get_template` returns the same HTML.
+- `update_settings`. Use `update_setting`.
+- `regex_replace_in_campaign_body`, because one pattern could block the server. Use `replace_in_campaign_body` or `batch_replace_in_campaign_body`.
+
+### Fixed
+
+- `update_campaign` and the body-replace tools send the saved attachments and `attribs`, and `update_mailing_list` the saved name and tags, so an edit cannot clear them.
+- `batch_replace_in_campaign_body` saves nothing when an entry is malformed or its text is not found, and reports the changes per entry. It used to skip such an entry and report success.
+- `replace_in_campaign_body` refuses an empty search text, which put the replacement between all characters of the body.
+- A write that times out is not sent again, so it cannot create duplicate campaigns or repeat a test mail. The error says to check before repeating it.
+- `get_mailing_lists` and `get_media_list` return everything instead of the first page only.
+- `get_list_subscribers_tool` lists each subscriber with ID, email, name and status instead of only counting them.
+- `preview_existing_campaign` shows the HTML instead of "No preview available".
+- `preview_template_body` sends the template in the format Listmonk expects and shows the HTML.
+- A start without a required setting no longer logs part of the API token.
+- Logs no longer contain the URLs of requests to Listmonk, which could include subscriber addresses.

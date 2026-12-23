@@ -1,0 +1,159 @@
+name: CI
+
+# CI runs on every branch; the release ref check in release.yml says `main`.
+on:
+  push:
+    branches: ["**"]
+    tags-ignore: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # ruff, mypy and pytest in one job. They share a single `uv sync`, and the
+  # suite is fast enough that splitting them would cost more in setup than it
+  # saves in parallelism.
+  python:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      # Installed from the pinned release tarball with a checksum rather than
+      # via an action, so the uv version is pinned by the same mechanism as
+      # every other downloaded tool here.
+      - name: Install uv
+        env:
+          UV_VERSION: 0.11.28
+          UV_SHA256: e490a6464492183c5d4534a5527fb4440f7f2bb2f228162ad7e4afe076dc0224
+        run: |
+          set -euo pipefail
+          TARBALL="$(mktemp)"
+          WORK="$(mktemp -d)"
+          curl --fail --location --silent --show-error -o "$TARBALL" \
+            "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${UV_SHA256}  ${TARBALL}" | sha256sum -c -
+          tar -xz -C "$WORK" -f "$TARBALL"
+          sudo install -m 0755 "$WORK/uv-x86_64-unknown-linux-gnu/uv" /usr/local/bin/uv
+          sudo install -m 0755 "$WORK/uv-x86_64-unknown-linux-gnu/uvx" /usr/local/bin/uvx
+          rm -rf "$TARBALL" "$WORK"
+          uv --version
+      - name: Sync dependencies
+        # --locked fails rather than re-resolving, so a uv.lock that has drifted
+        # from pyproject.toml is a CI failure and not a silent different build.
+        run: uv sync --locked --all-extras
+      - name: Audit locked dependencies
+        run: |
+          set -euo pipefail
+          uv export --locked --all-extras --no-hashes --no-emit-project > "$RUNNER_TEMP/audit-requirements.txt"
+          uvx --from pip-audit==2.10.1 pip-audit \
+            -r "$RUNNER_TEMP/audit-requirements.txt" --no-deps --disable-pip
+      - name: OSV dependency audit
+        uses: google/osv-scanner-action/osv-scanner-action@6e4298ebc4db23e847df9b2e2de2939d6f066c67
+        with:
+          scan-args: |-
+            --lockfile=./uv.lock
+      - name: ruff
+        run: uv run ruff check src/ tests/ scripts/
+      - name: mypy
+        run: uv run mypy src/ scripts/
+      - name: pytest
+        run: uv run pytest
+      # Asserts the shape of the three workflows (triggers, no push from CI,
+      # scan before publish, ancestry against main) and breaks each property on
+      # purpose to prove the check can fail. See the script.
+      - name: workflow guard
+        run: uv run python scripts/check_workflow_guard.py
+      - name: Secret scan
+        env:
+          GITLEAKS_VERSION: 8.30.1
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          TARBALL="/tmp/gitleaks.tar.gz"
+          curl -sSL -o "$TARBALL" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  ${TARBALL}" | sha256sum -c -
+          sudo tar -xz -C /usr/local/bin -f "$TARBALL" gitleaks
+          rm -f "$TARBALL"
+          gitleaks detect --source . --no-banner --redact
+
+  container:
+    runs-on: ubuntu-24.04
+    needs: python
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c
+      - name: Resolve version
+        id: version
+        run: |
+          set -euo pipefail
+          base="$(sed -n 's/^version = "\([^"]*\)"/\1/p' pyproject.toml | head -1)"
+          test -n "$base"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "build=${base}-dev+${GITHUB_SHA::8}" >> "$GITHUB_OUTPUT"
+          echo "created=$(git show -s --format=%cI HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Build image
+        id: build
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
+        with:
+          context: .
+          load: true
+          platforms: linux/amd64
+          tags: listmonk-mcp:ci
+          build-args: |
+            BUILD_VERSION=${{ steps.version.outputs.build }}
+            BUILD_REVISION=${{ github.sha }}
+            BUILD_CREATED=${{ steps.version.outputs.created }}
+      - name: Scan container
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: listmonk-mcp:ci
+          format: table
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      # The stricter image gate from scripts/verify_image_scan.py: both reports
+      # bound to the built config, a positive package inventory with the
+      # application at the pyproject version, and no CRITICAL, fixable HIGH or
+      # secret finding. Secret rules have severities too, so their scan carries
+      # no severity filter.
+      - name: Vulnerability report for the image gate
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: listmonk-mcp:ci
+          version: v0.74.0
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          list-all-pkgs: true
+          format: json
+          output: listmonk-mcp-trivy.json
+          exit-code: "0"
+      - name: Secret report for the image gate
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: listmonk-mcp:ci
+          version: v0.74.0
+          scanners: secret
+          format: json
+          output: listmonk-mcp-secrets.json
+          exit-code: "0"
+      - name: Image gate
+        env:
+          BASE_VERSION: ${{ steps.version.outputs.base }}
+          CONFIG: ${{ steps.build.outputs.imageid }}
+        run: |
+          set -euo pipefail
+          python3 scripts/verify_image_scan.py listmonk-mcp-trivy.json "$BASE_VERSION" "$CONFIG" listmonk-mcp-secrets.json
+      - name: Scan configuration
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          scan-type: config
+          scan-ref: .
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: "1"
