@@ -4,7 +4,7 @@ All notable changes to this fork of listmonk-mcp. Format:
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). 0.5.0 is the first
 public release; its changes are relative to 0.4.1.
 
-## [Unreleased]
+## [0.6.0] - 2026-12-25
 
 ### Changed
 

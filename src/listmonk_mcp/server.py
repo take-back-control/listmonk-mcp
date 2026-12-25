@@ -31,7 +31,7 @@ from .client import ListmonkAPIError, ListmonkClient, create_client
 from .config import Config, load_config, validate_config
 from .exceptions import safe_execute_async
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 # Set by the container image at build time; see the Dockerfile.
 ENV_BUILD_REVISION = "LISTMONK_MCP_BUILD_REVISION"
