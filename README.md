@@ -19,7 +19,7 @@ package, not this fork. Use the container image or run it from source.
 | Tool | Access | What it does |
 |---|---|---|
 | `add_subscriber` | write · additive | Add a new subscriber to Listmonk. |
-| `archive_campaign` | write · destructive · reaches others | Toggle whether a campaign appears on the public archive page. |
+| `archive_campaign` | write · destructive · reaches others | Toggle whether a campaign appears on the public archive page. Publishing needs the send identity. |
 | `batch_replace_in_campaign_body` | write · destructive | Perform multiple search-and-replace operations in one go. |
 | `blocklist_bounced_subscribers` | write · destructive | Blocklist ALL subscribers with a bounce record. For selected ones, use blocklist_subscribers. |
 | `blocklist_subscriber` | write · destructive | Blocklist a single subscriber (cannot be re-subscribed without manual action). |
@@ -29,7 +29,7 @@ package, not this fork. Use the container image or run it from source.
 | `check_listmonk_health` | read | Check if Listmonk server is healthy and accessible. |
 | `create_campaign` | write · additive | Create a new email campaign. |
 | `create_mailing_list` | write · additive | Create a new mailing list. |
-| `create_template` | write · additive | Create a new email template. |
+| `create_template` | write · additive | Create a new email template. To make it the default, use set_default_template. |
 | `delete_bounce` | write · destructive | Delete a single bounce record. |
 | `delete_bounces` | write · destructive | Delete bounce records. |
 | `delete_campaign` | write · destructive | Delete a campaign permanently. |
@@ -38,7 +38,7 @@ package, not this fork. Use the container image or run it from source.
 | `delete_media_file` | write · destructive | Delete a media file from Listmonk. |
 | `delete_subscriber_bounces` | write · destructive | Delete all bounce records for a single subscriber. |
 | `delete_template` | write · destructive | Delete an email template. |
-| `gc_campaign_analytics` | write · destructive | Garbage collect campaign analytics. |
+| `gc_campaign_analytics` | write · destructive | Delete campaign analytics older than the given timestamp. |
 | `gc_subscribers` | write · destructive | Garbage collect subscribers. |
 | `gc_unconfirmed_subscriptions` | write · destructive | Delete unconfirmed double-opt-in subscriptions older than the given timestamp. |
 | `get_about_info` | read | Get version / build / runtime info about this Listmonk instance. |
@@ -52,7 +52,7 @@ package, not this fork. Use the container image or run it from source.
 | `get_list_subscribers_tool` | read | Get subscribers for a specific mailing list. |
 | `get_mailing_lists` | read | Get all mailing lists. |
 | `get_media_list` | read | Get all media files from Listmonk. |
-| `get_running_campaign_stats` | read | Get live stats for currently running campaigns (sent, to_send, rate, ETA). |
+| `get_running_campaign_stats` | read | Get live stats for currently running campaigns (sent, to_send, rate). |
 | `get_settings` | read | Get the full server settings document. |
 | `get_subscriber_activity` | read | Get a subscriber's campaign views and link clicks. |
 | `get_subscriber_bounces` | read | Get bounce records for a single subscriber. |
@@ -75,7 +75,7 @@ package, not this fork. Use the container image or run it from source.
 | `update_mailing_list` | write · destructive | Update an existing mailing list. |
 | `update_setting` | write · destructive | Update a single settings key, except mail server, messenger, login, admin-page and public script settings. |
 | `update_subscriber` | write · destructive | Update the given fields of a subscriber. |
-| `update_template` | write · destructive | Update an existing email template. |
+| `update_template` | write · destructive | Update an existing email template. To make it the default, use set_default_template. |
 | `upload_media_file` | write · additive | Upload an image (jpg, jpeg, png, gif, webp, svg) to Listmonk. |
 
 *Access* comes from each tool's MCP annotations (`readOnlyHint`, `destructiveHint`,
@@ -105,13 +105,14 @@ mount that asks a person before every call (for example an MCP server configured
 every call). For that identity alone, `send_campaign`,
 `schedule_campaign` and `change_campaign_status` to `running`/`scheduled` act
 when the request names the campaign by id **and** its exact subject, every
-list of the campaign is a send list, and the campaign is `draft`, `paused` or
-`scheduled`. Anything else is refused with nothing sent. The identity comes
+list of the campaign is a send list, and the campaign is `draft` or `paused`.
+Anything else is refused with nothing sent. The identity comes
 from the request's bearer token, never from an argument; the read token can
 never send, and the two tokens must differ.
 
-A scheduled campaign cannot be edited: set it to `draft` first, then schedule it
-again with a new approval. Template edits are not checked, so changing a template
+A scheduled campaign cannot be edited, sent or moved to another date: set it to
+`draft` first, then send or schedule it with a new approval. `send_campaign` clears a
+saved send date, so the campaign goes out now. Template edits are not checked, so changing a template
 can change a scheduled campaign that uses it.
 
 **One opening without approval: test sends to the owner's own addresses.** Set
@@ -135,8 +136,11 @@ Copy `.env.example` to `.env`, fill it in (see
 [Create API User and Token](#create-api-user-and-token)), and start the server:
 
 ```sh
-docker run --rm -p 3000:3000 --env-file .env ghcr.io/take-back-control/listmonk-mcp:latest
+docker run --rm --platform linux/amd64 -p 3000:3000 --env-file .env ghcr.io/take-back-control/listmonk-mcp:latest
 ```
+
+The image is built for `linux/amd64` only. Docker Desktop emulates it on Apple
+Silicon; on an ARM Linux host, run the server from source.
 
 The server speaks plain HTTP on port 3000. Put a TLS reverse proxy in front of it
 and add `https://<your-host>/mcp/` as a remote MCP server in your client, with that
@@ -236,6 +240,11 @@ API token in `LISTMONK_MCP_PASSWORD`). Nothing is stored by the server.
   `Origin` (non-browser clients) are accepted.
 - **Sending:** every path that makes Listmonk email someone is refused before
   Listmonk is asked, unless the send gate above lets it through.
+- **Scripts:** Listmonk serves uploads and the public archive from the same address as
+  its admin pages, so a script there could act with an admin's login, sending included.
+  An SVG that can run a script is refused. Publishing with `archive_campaign` needs the
+  send identity. The HTML is not checked, and the read identity can still edit a
+  campaign that is already published: publish only content you trust.
 - **Logging:** rejections log fixed fields only, access logs carry no query
   strings, and tokens are never logged (tests feed sentinel secrets and check
   the captured logs).

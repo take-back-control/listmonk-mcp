@@ -276,6 +276,42 @@ class TestControlledValidation:
         _rejected(by_content, needle)
         assert stub.bodies == []
 
+    @pytest.mark.parametrize("svg_text", [
+        "<svg><script>alert(1)</script></svg>",
+        '<svg xmlns:s="http://www.w3.org/2000/svg"><s:script href="//x.test/a.js"/></svg>',
+        '<svg\nonload = "alert(1)"/>',
+        '<svg><a href="java&#10;script:alert(1)"><text>x</text></a></svg>',
+        "<svg><foreignObject/></svg>",
+        '<svg xmlns:h="http://www.w3.org/1999/xhtm&#108;"><h:iframe srcdoc="x"/></svg>',
+        '<!DOCTYPE svg [<!ENTITY x "&#60;script/>">]><svg>&x;</svg>',
+        '<?xml-stylesheet type="text/xsl" href="x.xsl"?><svg/>',
+        '<?xml version="1.0" encoding="iso-2022-jp"?><svg/>',
+    ], ids=["script", "prefixed-script", "handler", "javascript-url", "foreign-object",
+            "html", "entity", "stylesheet", "encoding"])
+    async def test_an_svg_that_can_run_a_script_is_refused(
+        self, monkeypatch: pytest.MonkeyPatch, svg_text: str
+    ) -> None:
+        with MediaStub() as stub:
+            _use_client(monkeypatch, stub.url)
+            text = await _upload({"content_base64": _b64(svg_text.encode()), "filename": "x.svg"})
+        _rejected(text, "contains a script")
+        assert stub.bodies == []
+
+    async def test_an_ordinary_editor_svg_still_uploads(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        svg_text = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n'
+            '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n'
+            '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+            "<style>.a{fill:#fff}</style><desc>icon on a description</desc>"
+            '<use xlink:href="#a" class="a"/></svg>'
+        )
+        with MediaStub() as stub:
+            _use_client(monkeypatch, stub.url)
+            text = await _upload({"content_base64": _b64(svg_text.encode()), "filename": "x.svg"})
+        assert "Successfully uploaded" in text
+
     @pytest.mark.parametrize("filename", ["notes.txt", "image.bmp", "noextension", "x.svgz"])
     async def test_unsupported_type(
         self, monkeypatch: pytest.MonkeyPatch, filename: str

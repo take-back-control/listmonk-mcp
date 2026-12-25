@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator
 from typing import Any
@@ -20,7 +22,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from pytest_httpx import HTTPXMock
 
 from listmonk_mcp import metrics, server
-from listmonk_mcp.client import ListmonkClient
+from listmonk_mcp.client import ListmonkAPIError, ListmonkClient
 from listmonk_mcp.config import Config
 from listmonk_mcp.exceptions import safe_execute_async
 
@@ -247,9 +249,193 @@ class TestBodyReplaceToolsKeepTheRest:
         httpx_mock.add_response(method="GET", url=f"{URL}/api/campaigns/9", json={"data": CAMPAIGN},
                                 is_reusable=True)
         httpx_mock.add_response(method="PUT", url=f"{URL}/api/campaigns/9", json={"data": {}},
-                                match_json={"lists": [3], "media": [11], "attribs": {"issue": 48}, "name": "Draft", "subject": "S",
-                                            "body": expected})
+                                match_json={"lists": [3], "media": [11], "attribs": {"issue": 48}, "body": expected})
         result = await server.mcp.call_tool(tool, args)
         assert "Error" not in _text(result)
-        put = [r for r in httpx_mock.get_requests() if r.method == "PUT"]
-        assert len(put) == 1
+        assert [r.method for r in httpx_mock.get_requests()] == ["GET", "PUT"]
+
+
+class FakeListmonk:
+    """The parts of Listmonk v6.1.0's campaign behaviour measured for these
+    tests: a start with a future date is stored as scheduled although the reply
+    says running, and a past date makes every edit fail."""
+
+    def __init__(self, **campaign: Any) -> None:
+        self.campaign: dict[str, Any] = {**CAMPAIGN, "send_at": None, **campaign}
+        self.puts: list[dict[str, Any]] = []
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0)  # let a parallel call in between, as the network does
+        reply = self.campaign
+        if request.method == "PUT":
+            body = json.loads(request.content)
+            self.puts.append(body)
+            if request.url.path.endswith("/status"):
+                future = (self.campaign["send_at"] or "") > "2100"
+                self.campaign = {**self.campaign, "status": "scheduled" if future else body["status"]}
+                reply = {**self.campaign, "status": body["status"]}
+            else:
+                send_at = body.get("send_at", self.campaign["send_at"])
+                if send_at is not None and send_at < "2100":
+                    return httpx.Response(
+                        400, json={"message": "Scheduled date should be in the future."})
+                kept = {k: v for k, v in body.items() if k not in ("lists", "media")}
+                self.campaign = reply = {**self.campaign, **kept}
+        return httpx.Response(200, json={"data": reply})
+
+
+@pytest.fixture
+def fake(monkeypatch: pytest.MonkeyPatch) -> FakeListmonk:
+    listmonk = FakeListmonk()
+    client = ListmonkClient(Config(url=URL, username="stub", password="token", max_retries=0))
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        return await listmonk(request)
+
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(server, "get_client", lambda: client)
+    return listmonk
+
+
+FUTURE = "2131-01-01T00:00:00Z"
+PAST = "2021-01-01T00:00:00Z"
+
+
+class TestCampaignSendDate:
+    @pytest.mark.parametrize("start", [
+        lambda client: client.send_campaign(9),
+        lambda client: client.change_campaign_status(9, "running"),
+    ], ids=["send", "status"])
+    async def test_a_start_clears_the_saved_date_so_it_really_starts(
+        self, fake: FakeListmonk, start: Any
+    ) -> None:
+        fake.campaign["send_at"] = FUTURE
+        await start(server.get_client())
+        assert fake.campaign["status"] == "running"
+        assert fake.puts == [
+            {"lists": [3], "media": [11], "attribs": {"issue": 48}, "send_at": None},
+            {"status": "running"},
+        ]
+
+    async def test_a_campaign_that_was_only_scheduled_is_not_reported_as_sent(
+        self, real_client: ListmonkClient, httpx_mock: HTTPXMock
+    ) -> None:
+        httpx_mock.add_response(method="GET", url=f"{URL}/api/campaigns/9", json={"data": CAMPAIGN})
+        httpx_mock.add_response(method="PUT", url=f"{URL}/api/campaigns/9/status",
+                                json={"data": {**CAMPAIGN, "status": "running"}})
+        httpx_mock.add_response(method="GET", url=f"{URL}/api/campaigns/9", json={
+            "data": {**CAMPAIGN, "status": "scheduled", "send_at": FUTURE}})
+        with pytest.raises(ListmonkAPIError, match="was not sent"):
+            await real_client.send_campaign(9)
+
+    async def test_an_unreadable_status_after_the_start_says_so(
+        self, real_client: ListmonkClient, httpx_mock: HTTPXMock
+    ) -> None:
+        httpx_mock.add_response(method="GET", url=f"{URL}/api/campaigns/9", json={"data": CAMPAIGN})
+        httpx_mock.add_response(method="PUT", url=f"{URL}/api/campaigns/9/status", json={"data": {}})
+        httpx_mock.add_response(method="GET", url=f"{URL}/api/campaigns/9", status_code=502)
+        with pytest.raises(ListmonkAPIError, match="accepted the start"):
+            await real_client.send_campaign(9)
+
+    @pytest.mark.parametrize(("send_at", "kept"), [(PAST, None), (FUTURE, FUTURE)])
+    async def test_an_edit_drops_only_a_date_that_has_passed(
+        self, fake: FakeListmonk, send_at: str, kept: str | None
+    ) -> None:
+        fake.campaign.update(status="paused", send_at=send_at)
+        await server.mcp.call_tool("update_campaign", {"campaign_id": 9, "name": "New"})
+        assert (fake.campaign["name"], fake.campaign["send_at"]) == ("New", kept)
+
+
+async def test_parallel_body_edits_are_all_kept(fake: FakeListmonk) -> None:
+    fake.campaign["body"] = "AAA BBB CCC"
+    await asyncio.gather(
+        server.mcp.call_tool("replace_in_campaign_body",
+                             {"campaign_id": 9, "search": "AAA", "replace": "111"}),
+        server.mcp.call_tool("batch_replace_in_campaign_body",
+                             {"campaign_id": 9, "replacements": [{"search": "BBB", "replace": "222"}]}),
+        server.mcp.call_tool("replace_in_campaign_body",
+                             {"campaign_id": 9, "search": "CCC", "replace": "333"}),
+    )
+    assert fake.campaign["body"] == "111 222 333"
+
+
+async def test_a_search_text_that_is_not_found_is_an_error(fake: FakeListmonk) -> None:
+    with pytest.raises(ToolError, match="not found"):
+        await server.mcp.call_tool("replace_in_campaign_body",
+                                   {"campaign_id": 9, "search": "gone", "replace": "x"})
+    assert fake.puts == []
+
+
+@pytest.mark.parametrize(("tool", "args", "path"), [
+    ("gc_campaign_analytics", {"analytics_type": "all"}, "analytics/all"),
+    ("gc_unconfirmed_subscriptions", {}, "subscriptions/unconfirmed"),
+])
+async def test_gc_sends_the_date_under_listmonks_name(
+    real_client: ListmonkClient, httpx_mock: HTTPXMock, tool: str, args: dict[str, Any], path: str
+) -> None:
+    before = "2020-01-01T00:00:00Z"
+    httpx_mock.add_response(json={"data": True})
+    await server.mcp.call_tool(tool, {**args, "before": before})
+    [request] = httpx_mock.get_requests()
+    assert (request.method, request.url.path) == ("DELETE", f"/api/maintenance/{path}")
+    assert dict(request.url.params) == {"before_date": before}
+
+
+@pytest.mark.parametrize(("tool", "args"), [
+    ("gc_campaign_analytics", {"analytics_type": "links", "before": "2020-01-01T00:00:00Z"}),
+    ("gc_subscribers", {"gc_type": "unconfirmed"}),
+    ("update_setting", {"key": "bounce.mailboxes", "value": [{"scan_interval": "30m", "password": "••••••••"}]}),
+    ("update_setting", {"key": "bounce.postmark", "value": {"enabled": True, "password": "••••"}}),
+    ("update_mailing_list", {"list_id": 3, "description": ""}),
+])
+async def test_what_listmonk_cannot_do_or_would_corrupt_is_refused_unsent(
+    real_client: ListmonkClient, httpx_mock: HTTPXMock, tool: str, args: dict[str, Any]
+) -> None:
+    with pytest.raises(ToolError, match="invalid|masked secret|cannot be cleared"):
+        await server.mcp.call_tool(tool, args)
+    assert httpx_mock.get_requests() == []
+
+
+async def test_a_tx_template_carries_its_subject(
+    real_client: ListmonkClient, httpx_mock: HTTPXMock
+) -> None:
+    saved = {"id": 4, "name": "t", "type": "tx", "body": "a", "subject": "Hello"}
+    httpx_mock.add_response(method="POST", url=f"{URL}/api/templates", json={"data": saved},
+                            match_json={"name": "t", "type": "tx", "body": "a", "subject": "Hello"})
+    httpx_mock.add_response(method="GET", url=f"{URL}/api/templates/4", json={"data": saved})
+    httpx_mock.add_response(method="PUT", url=f"{URL}/api/templates/4", json={"data": saved},
+                            match_json={"name": "t", "type": "tx", "body": "b", "subject": "Hello"})
+    await server.mcp.call_tool("create_template",
+                               {"name": "t", "body": "a", "type": "tx", "subject": "Hello"})
+    await server.mcp.call_tool("update_template", {"template_id": 4, "body": "b"})
+
+
+async def test_about_info_is_not_wrapped_in_data(
+    real_client: ListmonkClient, httpx_mock: HTTPXMock
+) -> None:
+    httpx_mock.add_response(json={"version": "v6.1.0"})
+    assert "v6.1.0" in _text(await server.mcp.call_tool("get_about_info", {}))
+
+
+@pytest.mark.parametrize(("tool", "args", "many"), [
+    ("list_bounces", {}, True),
+    ("get_subscriber_bounces", {"subscriber_id": 3}, True),
+    ("get_bounce", {"bounce_id": 1}, False),
+])
+async def test_bounces_name_their_campaign(
+    real_client: ListmonkClient, httpx_mock: HTTPXMock, tool: str, args: dict[str, Any], many: bool
+) -> None:
+    bounce = {"id": 1, "type": "hard", "source": "api", "campaign": {"id": 2, "name": "June"}}
+    httpx_mock.add_response(json={"data": [bounce] if many else bounce})
+    assert "ampaign" in (text := _text(await server.mcp.call_tool(tool, args))) and "2 (June)" in text
+
+
+@pytest.mark.parametrize(("action", "done"), [
+    ("add", "added"), ("remove", "removed"), ("unsubscribe", "unsubscribed")])
+async def test_list_changes_are_named_properly(
+    real_client: ListmonkClient, httpx_mock: HTTPXMock, action: str, done: str
+) -> None:
+    httpx_mock.add_response(json={"data": True})
+    text = _text(await server.mcp.call_tool("manage_subscriber_lists", {
+        "subscriber_ids": [1], "target_list_ids": [2], "action": action}))
+    assert text == f"Successfully {done} 1 subscriber(s) on 1 list(s)"

@@ -4,6 +4,41 @@ All notable changes to this fork of listmonk-mcp. Format:
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). 0.5.0 is the first
 public release; its changes are relative to 0.4.1.
 
+## [Unreleased]
+
+### Changed
+
+- `send_campaign`, `schedule_campaign` and `change_campaign_status` to `running` or `scheduled` refuse a scheduled campaign. Set it to `draft` first.
+- `archive_campaign` publishes only for the send identity, as with sends. Taking a campaign off the archive stays open to both.
+- `upload_media_file` refuses an SVG that can run a script.
+- `update_setting` refuses a value with a masked secret, which replaced the saved password with bullets.
+- `gc_campaign_analytics` needs `before`, and `get_campaign_analytics` needs `from_date` and `to_date`. Listmonk refused every call without them.
+- `gc_campaign_analytics` no longer offers `links` and `bounces`, nor `gc_subscribers` `unconfirmed`. Listmonk does not support them.
+- `replace_in_campaign_body` returns an error when the search text is not found.
+- `update_mailing_list` refuses an empty description, which Listmonk ignores. It used to report success.
+
+### Removed
+
+- `is_default` on `create_template` and `update_template`, which had no effect. Use `set_default_template`.
+
+### Fixed
+
+- `send_campaign` and `change_campaign_status` to `running` start a campaign that has a saved future send date. Listmonk only scheduled it again, and the tool reported it as sent.
+- `schedule_campaign` on a scheduled campaign no longer moves the send date while reporting an error.
+- Parallel edits of one campaign no longer undo each other.
+- A campaign whose send date has passed can be edited; the old date is cleared.
+- Uploads up to `LISTMONK_MCP_MAX_UPLOAD_BYTES` work over HTTP. Those above about 3 MB were refused.
+- `gc_campaign_analytics` and `gc_unconfirmed_subscriptions` work. Every call failed.
+- `create_template` and `update_template` work for transactional templates, with a new `subject` argument.
+- `test_campaign` sends the campaign's attachments.
+- A send of a campaign that names a deleted list is refused with that reason instead of an internal error.
+- `get_about_info` shows the version details instead of an empty object.
+- The bounce tools show the campaign.
+- `manage_subscriber_lists` says "removed" and "unsubscribed".
+- `get_running_campaign_stats` no longer calls every campaign "unknown" or promises an ETA.
+- `.gitignore` covers `.env`, so the API token is not committed by accident.
+- The README says that the image is for `linux/amd64` only.
+
 ## [0.5.0] - 2026-12-23
 
 ### Before you upgrade

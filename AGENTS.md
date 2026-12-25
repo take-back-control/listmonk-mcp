@@ -102,12 +102,24 @@ lists, and membership changes only through `PUT /api/subscribers/lists`.
   with `O_NONBLOCK`, checked with `fstat` on that descriptor and read up to limit + 1
   bytes, so it cannot block, be swapped or grow past the limit.
 - `max_upload_bytes` may be `None` (no limit): check for it before comparing.
-- SVG gets a text signature check, not validation. Listmonk serves it as uploaded,
-  scripts included.
+- SVG gets text checks, not a parser. Listmonk serves it as uploaded, on the admin
+  pages' origin and without a CSP, so whatever can run a script is refused.
+  The public archive serves a campaign's scripts the same way, and is not checked.
 - Listmonk v6.1.0 ignores the `title` field, adds a suffix to an existing file name
   (report the name it returns), gives no file size, and has no `PUT /api/media/:id`.
 
 ## Campaign edits
+
+Measured against Listmonk v6.1.0:
+
+- A start with a future `send_at` answers `running` but stores `scheduled`. Clear the
+  date first and read the status back; the reply proves nothing.
+- `scheduled` is refused for a campaign that is already scheduled, but a `send_at` sent
+  before it is saved. The gate therefore refuses scheduled campaigns.
+- Every edit fails while the stored `send_at` is in the past, unless it sends `null`.
+- Fields left out of the `PUT`, such as `name` and `body`, are kept.
+
+Hold `_campaign_lock` from reading a campaign to writing it: clients call tools in parallel.
 
 What Listmonk does when `media` or `attribs` is missing from a campaign `PUT`, or the
 name or tags from a list `PUT`, was not measured, so every update sends the saved values.

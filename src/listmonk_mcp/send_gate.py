@@ -78,8 +78,9 @@ def check(action: str, what: str) -> NoReturn:
     )
 
 
-# Statuses a campaign may be started or scheduled from.
-_STARTABLE: Final = frozenset({"draft", "paused", "scheduled"})
+# Statuses a campaign may be started or scheduled from. Not "scheduled":
+# Listmonk refuses to start or schedule it, but would save a new date first.
+_STARTABLE: Final = frozenset({"draft", "paused"})
 
 
 def check_campaign_send(
@@ -106,14 +107,18 @@ def check_campaign_send(
     reason = None
     raw_lists = campaign.get("lists")
     lists = {
-        int(item["id"])
+        item["id"]
         for item in (raw_lists if isinstance(raw_lists, list) else [])
         if isinstance(item, dict) and "id" in item
     }
-    if not lists or not lists <= allowed_lists:
+    if None in lists:  # how Listmonk returns a list deleted since
+        reason = "the campaign names a deleted list"
+    elif not lists or not lists <= allowed_lists:
         reason = "the campaign targets a list that may not be sent to"
     elif subject is None or subject.strip() != str(campaign.get("subject") or "").strip():
         reason = "the subject named does not match the campaign's subject"
+    elif campaign.get("status") == "scheduled":
+        reason = "the campaign is already scheduled; set its status to draft first"
     elif str(campaign.get("status") or "") not in _STARTABLE:
         reason = "the campaign is not in a state it can be started from"
     if reason is not None:

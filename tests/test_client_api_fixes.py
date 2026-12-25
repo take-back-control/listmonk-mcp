@@ -236,6 +236,14 @@ class TestTestCampaignSendsFullPayload:
         # objects the GET returns are not what the POST may carry back.
         assert stub.last("POST", "/api/campaigns/7/test").json["lists"] == [3, 5]
 
+    async def test_attachments_are_included(
+        self, client: ListmonkClient, stub: StubListmonk
+    ) -> None:
+        async with client:
+            await client.test_campaign(7, ["someone@example.test"])
+
+        assert stub.last("POST", "/api/campaigns/7/test").json["media"] == [11]
+
     async def test_recipients_survive_the_merge(
         self, client: ListmonkClient, stub: StubListmonk
     ) -> None:

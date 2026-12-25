@@ -3,12 +3,16 @@
 import asyncio
 import base64
 import binascii
+import html
 import itertools
 import logging
 import os
 import re
 import stat
 import uuid
+import weakref
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
@@ -63,6 +67,30 @@ MEDIA_CONTENT_TYPES: dict[str, str] = {
 
 _SVG_ELEMENT = re.compile(r"<svg[\s>/]")
 
+# What can run a script when an SVG is opened directly: script elements, HTML
+# inside the SVG, event handlers, javascript: URLs and XSL stylesheets. Custom
+# entities and another declared encoding could hide any of them from this check.
+_SVG_ACTIVE = re.compile(
+    r"<([^\s<>/:]+:)?(script|foreignObject)\b|www\.w3\.org/1999/xhtml|\son\w+\s*="
+    r"|<\?xml-stylesheet|<!ENTITY",
+    re.IGNORECASE,
+)
+_SVG_OTHER_ENCODING = re.compile(
+    r"\s*<\?xml[^>]*\sencoding\s*=\s*[\"'](?!utf-8[\"'])", re.IGNORECASE
+)
+
+
+def _svg_can_run_script(text: str) -> bool:
+    decoded = html.unescape(text)
+    # URL parsers drop tabs and newlines, so "java&#10;script:" still runs.
+    urls = re.sub(r"[\t\r\n]", "", decoded).lower()
+    return bool(
+        _SVG_ACTIVE.search(text)
+        or _SVG_ACTIVE.search(decoded)
+        or _SVG_OTHER_ENCODING.match(text)
+        or "javascript:" in urls
+    )
+
 
 def _looks_like(ext: str, data: bytes) -> bool:
     if ext in (".jpg", ".jpeg"):
@@ -108,6 +136,14 @@ def _check_content(ext: str, data: bytes, filename: str) -> None:
     if not _looks_like(ext, data):
         kind = ext.lstrip(".").upper().replace("JPG", "JPEG")
         raise MediaValidationError(f"File {filename!r} is not a valid {kind} image")
+    if ext == ".svg" and _svg_can_run_script(data.decode("utf-8-sig")):
+        # Listmonk serves uploads unchanged on the admin pages' origin, where a
+        # script could send a campaign with the admin's login.
+        raise MediaValidationError(
+            f"File {filename!r} contains a script or something that can run one. "
+            "Save it as a plain UTF-8 SVG without scripts, event handlers, "
+            "embedded HTML or custom entities"
+        )
 
 
 def read_media_file(file_path: str, max_bytes: int | None) -> tuple[str, bytes, str]:
@@ -201,6 +237,20 @@ def decode_media_content(
     return filename, data, content_type
 
 
+def _is_past(send_at: Any) -> bool:
+    """Whether a send date as Listmonk returns it (RFC 3339) has passed."""
+    return isinstance(send_at, str) and datetime.fromisoformat(send_at) <= datetime.now(UTC)
+
+
+def _is_masked(value: Any) -> bool:
+    """Whether a settings value holds a secret as get_settings masks it."""
+    if isinstance(value, dict):
+        return any(_is_masked(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_is_masked(v) for v in value)
+    return isinstance(value, str) and bool(value) and not value.strip("•")
+
+
 class ListmonkClient:
     """Async HTTP client for Listmonk API operations."""
 
@@ -208,6 +258,10 @@ class ListmonkClient:
         self.config = config
         self.base_url = config.url.rstrip('/')
         self._client: AsyncClient | None = None
+        # One lock per campaign being changed; an entry goes when its last user does.
+        self._campaign_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
 
     async def __aenter__(self) -> "ListmonkClient":
         """Async context manager entry."""
@@ -569,6 +623,11 @@ class ListmonkClient:
         The saved name and tags are sent when the caller gives none, so that
         the PUT cannot clear them.
         """
+        if description == "":
+            raise RequestValidationError(
+                "Listmonk ignores an empty description, so it cannot be cleared here. "
+                "Nothing was changed."
+            )
         current = (await self.get_list(list_id)).get("data") or {}
         data: dict[str, Any] = {
             "name": current.get("name") if name is None else name,
@@ -644,43 +703,83 @@ class ListmonkClient:
         name: str | None = None,
         subject: str | None = None,
         lists: list[int] | None = None,
-        body: str | None = None,
+        body: str | Callable[[str], str] | None = None,
         tags: list[str] | None = None
     ) -> dict[str, Any]:
         """Update an existing campaign.
+
+        ``body`` may be a function from the saved body to the new one. It runs
+        under the campaign's lock, so parallel edits do not undo each other.
 
         The saved media and attribs, and the saved lists when the caller gives
         none, are sent back so that the PUT cannot clear them. A scheduled campaign is
         refused: its send was approved with the content and lists it has.
         """
-        camp = (await self.get_campaign(campaign_id)).get("data") or {}
-        if camp.get("status") == "scheduled":
-            raise RequestValidationError(
-                f"Campaign {campaign_id} is scheduled and was not changed. "
-                "Set its status to draft first, then schedule it again."
-            )
-        if lists is None:
-            lists = [lst.get("id") for lst in camp.get("lists") or [] if lst.get("id")]
+        async with self._campaign_lock(campaign_id):
+            camp = (await self.get_campaign(campaign_id)).get("data") or {}
+            if camp.get("status") == "scheduled":
+                raise RequestValidationError(
+                    f"Campaign {campaign_id} is scheduled and was not changed. "
+                    "Set its status to draft first, then schedule it again."
+                )
+            data = self._saved_campaign_fields(camp)
+            if lists is not None:
+                data["lists"] = lists
+            if name is not None:
+                data["name"] = name
+            if subject is not None:
+                data["subject"] = subject
+            if body is not None:
+                data["body"] = body(camp.get("body") or "") if callable(body) else body
+            if tags is not None:
+                data["tags"] = tags
+            if _is_past(camp.get("send_at")):
+                # Listmonk refuses every edit while the saved date is in the past.
+                data["send_at"] = None
 
-        data: dict[str, Any] = {
-            "lists": lists,
+            return await self._request("PUT", f"/api/campaigns/{campaign_id}", json_data=data)
+
+    def _campaign_lock(self, campaign_id: int) -> asyncio.Lock:
+        """The lock to hold from reading a campaign to writing it back."""
+        return self._campaign_locks.setdefault(campaign_id, asyncio.Lock())
+
+    @staticmethod
+    def _saved_campaign_fields(camp: dict[str, Any]) -> dict[str, Any]:
+        """The fields every campaign PUT sends back so that it cannot clear them."""
+        return {
+            "lists": [lst.get("id") for lst in camp.get("lists") or [] if lst.get("id")],
             "media": [m.get("id") for m in camp.get("media") or [] if m.get("id")],
             "attribs": camp.get("attribs") or {},
         }
-        if name is not None:
-            data["name"] = name
-        if subject is not None:
-            data["subject"] = subject
-        if body is not None:
-            data["body"] = body
-        if tags is not None:
-            data["tags"] = tags
-
-        return await self._request("PUT", f"/api/campaigns/{campaign_id}", json_data=data)
 
     async def send_campaign(self, campaign_id: int) -> dict[str, Any]:
-        """Send a campaign immediately."""
-        return await self._request("PUT", f"/api/campaigns/{campaign_id}/status", json_data={"status": "running"})
+        """Send a campaign immediately.
+
+        Listmonk v6.1.0 stores ``scheduled`` for a campaign with a future
+        ``send_at``, although its reply says ``running``. So a saved date is
+        cleared first and the stored status is read back.
+        """
+        async with self._campaign_lock(campaign_id):
+            camp = (await self.get_campaign(campaign_id)).get("data") or {}
+            if camp.get("send_at"):
+                update = {**self._saved_campaign_fields(camp), "send_at": None}
+                await self._request("PUT", f"/api/campaigns/{campaign_id}", json_data=update)
+            result = await self._request(
+                "PUT", f"/api/campaigns/{campaign_id}/status", json_data={"status": "running"}
+            )
+            try:
+                stored = (await self.get_campaign(campaign_id)).get("data") or {}
+            except ListmonkAPIError as e:
+                raise ListmonkAPIError(
+                    f"Listmonk accepted the start of campaign {campaign_id}, but its status "
+                    f"could not be read back ({e}). Check it before repeating the call."
+                ) from None
+        if stored.get("status") == "scheduled":
+            raise ListmonkAPIError(
+                f"Campaign {campaign_id} was not sent: Listmonk scheduled it for "
+                f"{stored.get('send_at')}. Set its status to draft to stop it."
+            )
+        return result
 
     async def schedule_campaign(self, campaign_id: int, send_at: str) -> dict[str, Any]:
         """Schedule a campaign for future delivery.
@@ -695,18 +794,13 @@ class ListmonkClient:
         The saved lists, media and attribs are sent back so that the update
         cannot clear them.
         """
-        current = await self.get_campaign(campaign_id)
-        camp = current.get("data", {})
-        update: dict[str, Any] = {
-            "lists": [lst.get("id") for lst in camp.get("lists") or [] if lst.get("id")],
-            "media": [m.get("id") for m in camp.get("media") or [] if m.get("id")],
-            "attribs": camp.get("attribs") or {},
-            "send_at": send_at,
-        }
-        await self._request("PUT", f"/api/campaigns/{campaign_id}", json_data=update)
-        return await self._request(
-            "PUT", f"/api/campaigns/{campaign_id}/status", json_data={"status": "scheduled"}
-        )
+        async with self._campaign_lock(campaign_id):
+            camp = (await self.get_campaign(campaign_id)).get("data") or {}
+            update = {**self._saved_campaign_fields(camp), "send_at": send_at}
+            await self._request("PUT", f"/api/campaigns/{campaign_id}", json_data=update)
+            return await self._request(
+                "PUT", f"/api/campaigns/{campaign_id}/status", json_data={"status": "scheduled"}
+            )
 
     async def get_campaign_preview(self, campaign_id: int) -> dict[str, Any]:
         """Get the campaign preview, an HTML page returned under "text"."""
@@ -744,12 +838,15 @@ class ListmonkClient:
             "tags": camp.get("tags", []) or [],
             "template_id": camp.get("template_id", 0),
             "headers": camp.get("headers", []) or [],
+            "media": [m.get("id") for m in camp.get("media") or [] if m.get("id")],
             "subscribers": subscribers,
         }
         return await self._request("POST", f"/api/campaigns/{campaign_id}/test", json_data=data)
 
     async def change_campaign_status(self, campaign_id: int, status: str) -> dict[str, Any]:
         """Change a campaign's status (draft, scheduled, running, paused, cancelled)."""
+        if status == "running":
+            return await self.send_campaign(campaign_id)
         return await self._request(
             "PUT",
             f"/api/campaigns/{campaign_id}/status",
@@ -791,24 +888,20 @@ class ListmonkClient:
         self,
         analytics_type: str,
         campaign_ids: list[int],
-        from_date: str | None = None,
-        to_date: str | None = None,
+        from_date: str,
+        to_date: str,
     ) -> dict[str, Any]:
         """Get campaign analytics by type (views, clicks, links, bounces).
 
         Args:
             analytics_type: One of "views", "clicks", "links", "bounces".
             campaign_ids: Campaigns to fetch analytics for.
-            from_date: Optional ISO date lower bound.
-            to_date: Optional ISO date upper bound.
+            from_date: ISO date lower bound.
+            to_date: ISO date upper bound.
         """
         if analytics_type not in ("views", "clicks", "links", "bounces"):
             raise RequestValidationError(f"invalid analytics_type {analytics_type!r}")
-        params: dict[str, Any] = {"id": [str(cid) for cid in campaign_ids]}
-        if from_date is not None:
-            params["from"] = from_date
-        if to_date is not None:
-            params["to"] = to_date
+        params = {"id": [str(cid) for cid in campaign_ids], "from": from_date, "to": to_date}
         return await self._request("GET", f"/api/campaigns/analytics/{analytics_type}", params=params)
 
     # Template Operations
@@ -825,15 +918,16 @@ class ListmonkClient:
         name: str,
         body: str,
         type: str = "campaign",
-        is_default: bool = False
+        subject: str | None = None
     ) -> dict[str, Any]:
-        """Create a new email template."""
+        """Create a new email template. Listmonk requires a subject for type ``tx``."""
         data = {
             "name": name,
             "body": body,
             "type": type,
-            "is_default": is_default
         }
+        if subject is not None:
+            data["subject"] = subject
         return await self._request("POST", "/api/templates", json_data=data)
 
     async def update_template(
@@ -841,7 +935,7 @@ class ListmonkClient:
         template_id: int,
         name: str | None = None,
         body: str | None = None,
-        is_default: bool | None = None
+        subject: str | None = None
     ) -> dict[str, Any]:
         """Update an existing template.
 
@@ -858,7 +952,7 @@ class ListmonkClient:
             "name": name if name is not None else template_data.get("name", ""),
             "type": template_data.get("type", "campaign"),
             "body": body if body is not None else template_data.get("body", ""),
-            "is_default": is_default if is_default is not None else template_data.get("is_default", False),
+            "subject": subject if subject is not None else template_data.get("subject", ""),
         }
 
         return await self._request("PUT", f"/api/templates/{template_id}", json_data=data)
@@ -906,6 +1000,12 @@ class ListmonkClient:
             raise RequestValidationError(f"invalid settings key {key!r}")
         if self._ADMIN_ONLY_SETTING.match(key):
             raise RequestValidationError(f"change {key!r} in the Listmonk admin UI")
+        if _is_masked(value):
+            # get_settings masks secrets; storing the mask would destroy the secret.
+            raise RequestValidationError(
+                f"The value for {key!r} contains a masked secret, which would replace the "
+                "saved one. Change this setting in the Listmonk admin UI."
+            )
         return await self._request("PUT", f"/api/settings/{key}", json_data=value)
 
     async def reload_app(self) -> dict[str, Any]:
@@ -929,24 +1029,28 @@ class ListmonkClient:
         """Garbage collect subscribers.
 
         Args:
-            gc_type: One of "blocklisted", "orphan", "unconfirmed".
+            gc_type: One of "blocklisted", "orphan".
         """
-        if gc_type not in ("blocklisted", "orphan", "unconfirmed"):
+        if gc_type not in ("blocklisted", "orphan"):
             raise RequestValidationError(f"invalid gc_type {gc_type!r}")
         return await self._request("DELETE", f"/api/maintenance/subscribers/{gc_type}")
 
-    async def gc_campaign_analytics(self, analytics_type: str) -> dict[str, Any]:
-        """Garbage collect campaign analytics ("views", "clicks", "links", "bounces", "all")."""
-        if analytics_type not in ("views", "clicks", "links", "bounces", "all"):
+    async def gc_campaign_analytics(self, analytics_type: str, before: str) -> dict[str, Any]:
+        """Delete campaign analytics ("views", "clicks", "all") older than the given ISO timestamp."""
+        if analytics_type not in ("views", "clicks", "all"):
             raise RequestValidationError(f"invalid analytics_type {analytics_type!r}")
-        return await self._request("DELETE", f"/api/maintenance/analytics/{analytics_type}")
+        return await self._request(
+            "DELETE",
+            f"/api/maintenance/analytics/{analytics_type}",
+            params={"before_date": before},
+        )
 
     async def gc_unconfirmed_subscriptions(self, before: str) -> dict[str, Any]:
         """Delete unconfirmed double-opt-in subscriptions older than the given ISO timestamp."""
         return await self._request(
             "DELETE",
             "/api/maintenance/subscriptions/unconfirmed",
-            params={"before": before},
+            params={"before_date": before},
         )
 
     # Media Operations

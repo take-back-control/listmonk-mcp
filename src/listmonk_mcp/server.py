@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import sys
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -14,9 +15,12 @@ import typer
 from mcp.server import FastMCP
 from mcp.server.fastmcp import Context
 from mcp.server.fastmcp.exceptions import ToolError
-from mcp.server.transport_security import TransportSecuritySettings
+from mcp.server.transport_security import (
+    DEFAULT_MAX_REQUEST_BODY_SIZE,
+    TransportSecuritySettings,
+)
 from mcp.types import ContentBlock, ToolAnnotations
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -228,6 +232,18 @@ def create_production_server() -> FastMCP:
     return production_server
 
 
+def _max_request_body_size() -> int:
+    """Room for the largest upload as base64, line breaks and envelope included."""
+    try:
+        limit = load_config().max_upload_bytes
+    except ValidationError:
+        # The lifespan reports a bad configuration and stops the start.
+        return DEFAULT_MAX_REQUEST_BODY_SIZE
+    if limit is None:
+        return sys.maxsize
+    return max(DEFAULT_MAX_REQUEST_BODY_SIZE, limit * 3 // 2 + 64 * 1024)
+
+
 def create_http_server() -> FastMCP:
     """Create the MCP server used behind the streamable-HTTP transport.
 
@@ -247,6 +263,7 @@ def create_http_server() -> FastMCP:
         # so "/mcp" here would turn that round and 307 /mcp/ to /mcp.
         streamable_http_path="/mcp/",
         transport_security=transport_security_from_env(),
+        max_request_body_size=_max_request_body_size(),
     )
     _set_server_version(http_server)
     _copy_tools(http_server)
@@ -584,8 +601,9 @@ async def manage_subscriber_lists(
     async def _manage_lists_logic() -> str:
         client = get_client()
         await client.manage_subscriber_lists(subscriber_ids, target_list_ids, action, status)
+        done = {"add": "added", "remove": "removed", "unsubscribe": "unsubscribed"}.get(action, action)
         return (
-            f"Successfully {action}ed {len(subscriber_ids)} subscriber(s) "
+            f"Successfully {done} {len(subscriber_ids)} subscriber(s) "
             f"on {len(target_list_ids)} list(s)"
         )
 
@@ -635,6 +653,12 @@ async def get_subscriber_activity(subscriber_id: int) -> str:
     return await safe_execute_async(_activity_logic)  # type: ignore[no-any-return]
 
 
+def _bounce_campaign(bounce: dict[str, Any]) -> str:
+    """The campaign of a bounce, which Listmonk returns as {"id", "name"} or null."""
+    campaign = bounce.get("campaign") or {}
+    return f"{campaign['id']} ({campaign.get('name')})" if campaign.get("id") else "-"
+
+
 @mcp.tool(annotations=_READ_ONLY_TOOL)
 async def get_subscriber_bounces(subscriber_id: int) -> str:
     """
@@ -650,7 +674,7 @@ async def get_subscriber_bounces(subscriber_id: int) -> str:
         if not bounces:
             return f"No bounces recorded for subscriber {subscriber_id}"
         rows = [
-            f"- {b.get('created_at')} | {b.get('type')} | campaign {b.get('campaign_id', '-')} | {b.get('source', '?')}"
+            f"- {b.get('created_at')} | {b.get('type')} | campaign {_bounce_campaign(b)} | {b.get('source', '?')}"
             for b in bounces
         ]
         return f"Bounces for subscriber {subscriber_id} ({len(bounces)}):\n" + "\n".join(rows)
@@ -705,7 +729,7 @@ async def list_bounces(
         for b in bounces:
             rows.append(
                 f"- ID: {b.get('id')} | {b.get('created_at')} | {b.get('type')} | "
-                f"sub {b.get('subscriber_id')} | campaign {b.get('campaign_id', '-')} | {b.get('source', '?')}"
+                f"sub {b.get('subscriber_id')} | campaign {_bounce_campaign(b)} | {b.get('source', '?')}"
             )
         return f"Found {total} bounces (showing {len(bounces)}):\n" + "\n".join(rows)
 
@@ -727,7 +751,7 @@ async def get_bounce(bounce_id: int) -> str:
         return (
             f"Bounce {b.get('id')}\n"
             f"Subscriber: {b.get('subscriber_id')} ({b.get('email', '?')})\n"
-            f"Campaign: {b.get('campaign_id', '-')}\n"
+            f"Campaign: {_bounce_campaign(b)}\n"
             f"Type: {b.get('type')}\n"
             f"Source: {b.get('source')}\n"
             f"Created: {b.get('created_at')}\n\n"
@@ -920,7 +944,7 @@ async def update_mailing_list(
         type: New list type (public, private)
         optin: New opt-in type (single, double)
         tags: New list tags
-        description: New list description
+        description: New list description. Listmonk cannot clear it: empty is refused.
     """
     async def _update_list_logic() -> str:
         client = get_client()
@@ -1275,9 +1299,12 @@ async def archive_campaign(
     archive_template_id: int | None = None,
     archive_meta: dict[str, Any] | None = None,
     archive_slug: str | None = None,
+    ctx: Context | None = None,  # type: ignore[type-arg]
 ) -> str:
     """
     Toggle whether a campaign appears on the public archive page.
+
+    Publishing needs the send identity, like a send. Removing does not.
 
     Args:
         campaign_id: ID of the campaign.
@@ -1286,6 +1313,13 @@ async def archive_campaign(
         archive_meta: Extra metadata for the archive entry (optional).
         archive_slug: URL slug for the archive page (optional).
     """
+    if archive and not _is_sender(ctx):
+        logger.warning("archive refused: campaign %s", campaign_id)
+        raise ToolError(
+            f"Refused: publishing campaign {campaign_id} to the public archive needs the send "
+            "identity. Nothing was changed. A person can publish it in the Listmonk admin UI."
+        )
+
     async def _archive_logic() -> str:
         client = get_client()
         await client.archive_campaign(
@@ -1335,7 +1369,7 @@ async def delete_campaigns(campaign_ids: list[int]) -> str:
 
 @mcp.tool(annotations=_READ_ONLY_TOOL)
 async def get_running_campaign_stats() -> str:
-    """Get live stats for currently running campaigns (sent, to_send, rate, ETA)."""
+    """Get live stats for currently running campaigns (sent, to_send, rate)."""
     async def _stats_logic() -> str:
         client = get_client()
         result = await client.get_running_campaign_stats()
@@ -1346,7 +1380,7 @@ async def get_running_campaign_stats() -> str:
         rows = []
         for s in data:
             rows.append(
-                f"- Campaign {s.get('id')} ({s.get('name', 'unknown')}) — "
+                f"- Campaign {s.get('id')} — "
                 f"sent: {s.get('sent', 0)}/{s.get('to_send', 0)} | "
                 f"rate: {s.get('rate', 0)}/min | "
                 f"net rate: {s.get('net_rate', 0)}/min | "
@@ -1361,8 +1395,8 @@ async def get_running_campaign_stats() -> str:
 async def get_campaign_analytics(
     analytics_type: str,
     campaign_ids: list[int],
-    from_date: str | None = None,
-    to_date: str | None = None,
+    from_date: str,
+    to_date: str,
 ) -> str:
     """
     Get campaign analytics (views, clicks, links, or bounces).
@@ -1370,8 +1404,8 @@ async def get_campaign_analytics(
     Args:
         analytics_type: One of "views", "clicks", "links", "bounces".
         campaign_ids: Campaigns to fetch analytics for.
-        from_date: Optional ISO date lower bound (e.g. "2026-01-01").
-        to_date: Optional ISO date upper bound.
+        from_date: ISO date lower bound (e.g. "2026-01-01").
+        to_date: ISO date upper bound.
     """
     async def _analytics_logic() -> str:
         client = get_client()
@@ -1445,16 +1479,16 @@ async def create_template(
     name: str,
     body: str,
     type: str = "campaign",
-    is_default: bool = False
+    subject: str | None = None
 ) -> str:
     """
-    Create a new email template.
+    Create a new email template. To make it the default, use set_default_template.
 
     Args:
         name: Template name
         body: Template HTML body content
         type: Template type (campaign, tx)
-        is_default: Whether this is the default template
+        subject: Email subject; required for type tx
     """
     async def _create_template_logic() -> str:
         client = get_client()
@@ -1462,7 +1496,7 @@ async def create_template(
             name=name,
             body=body,
             type=type,
-            is_default=is_default
+            subject=subject
         )
 
         template_data = result.get("data", {})
@@ -1477,16 +1511,16 @@ async def update_template(
     template_id: int,
     name: str | None = None,
     body: str | None = None,
-    is_default: bool | None = None
+    subject: str | None = None
 ) -> str:
     """
-    Update an existing email template.
+    Update an existing email template. To make it the default, use set_default_template.
 
     Args:
         template_id: ID of the template to update
         name: New template name
         body: New template HTML body content
-        is_default: Whether this is the default template
+        subject: New email subject (type tx)
     """
     async def _update_template_logic() -> str:
         client = get_client()
@@ -1494,7 +1528,7 @@ async def update_template(
             template_id=template_id,
             name=name,
             body=body,
-            is_default=is_default
+            subject=subject
         )
 
         return f"Successfully updated template {template_id}"
@@ -1574,8 +1608,8 @@ async def update_setting(key: str, value: Any) -> str:
     Update a single settings key.
 
     Mail server, messenger, login, admin-page and public script settings (smtp,
-    messengers, security.*, appearance.admin.*, appearance.public.custom_js) are
-    refused; change them in the admin UI.
+    messengers, security.*, appearance.admin.*, appearance.public.custom_js) and
+    values with a masked secret are refused; change them in the admin UI.
 
     Args:
         key: Dotted setting key (e.g. "appearance.public.custom_css").
@@ -1606,7 +1640,7 @@ async def get_about_info() -> str:
     async def _about_logic() -> str:
         client = get_client()
         result = await client.get_about_info()
-        return f"About:\n{result.get('data', {})}"
+        return f"About:\n{result.get('data', result)}"
 
     return await safe_execute_async(_about_logic)  # type: ignore[no-any-return]
 
@@ -1641,7 +1675,7 @@ async def gc_subscribers(gc_type: str) -> str:
     Garbage collect subscribers.
 
     Args:
-        gc_type: One of "blocklisted", "orphan", "unconfirmed".
+        gc_type: One of "blocklisted", "orphan".
     """
     async def _gc_subs_logic() -> str:
         client = get_client()
@@ -1652,17 +1686,18 @@ async def gc_subscribers(gc_type: str) -> str:
 
 
 @mcp.tool(annotations=_OVERWRITE_TOOL)
-async def gc_campaign_analytics(analytics_type: str) -> str:
+async def gc_campaign_analytics(analytics_type: str, before: str) -> str:
     """
-    Garbage collect campaign analytics.
+    Delete campaign analytics older than the given timestamp.
 
     Args:
-        analytics_type: One of "views", "clicks", "links", "bounces", "all".
+        analytics_type: One of "views", "clicks", "all".
+        before: ISO timestamp with time (e.g. "2026-01-01T00:00:00Z").
     """
     async def _gc_analytics_logic() -> str:
         client = get_client()
-        await client.gc_campaign_analytics(analytics_type)
-        return f"Successfully ran analytics GC ({analytics_type})"
+        await client.gc_campaign_analytics(analytics_type, before)
+        return f"Successfully deleted analytics ({analytics_type}) before {before}"
 
     return await safe_execute_async(_gc_analytics_logic)  # type: ignore[no-any-return]
 
@@ -1673,7 +1708,7 @@ async def gc_unconfirmed_subscriptions(before: str) -> str:
     Delete unconfirmed double-opt-in subscriptions older than the given timestamp.
 
     Args:
-        before: ISO timestamp; subscriptions created before this are removed.
+        before: ISO timestamp with time (e.g. "2026-01-01T00:00:00Z").
     """
     async def _gc_unconfirmed_logic() -> str:
         client = get_client()
@@ -1740,6 +1775,7 @@ async def upload_media_file(
     Give exactly one source. ``file_path`` is read on the MCP server's own
     filesystem, so it only works when this server runs on your host (stdio).
     From any other host, send the bytes: ``content_base64`` plus ``filename``.
+    An SVG that can run a script is refused.
 
     Args:
         file_path: Path to the image on the MCP server's host
@@ -1825,29 +1861,16 @@ async def replace_in_campaign_body(
     async def _replace_logic() -> str:
         client = get_client()
 
-        # Fetch current campaign
-        result = await client.get_campaign(campaign_id)
-        campaign = result.get("data", {})
+        count = 0
 
-        if not campaign:
-            return f"Campaign {campaign_id} not found"
+        def edit(body: str) -> str:
+            nonlocal count
+            count = body.count(search)
+            if count == 0:
+                raise ToolError(f"Search text not found in campaign {campaign_id}. Nothing was changed.")
+            return body.replace(search, replace)
 
-        current_body = campaign.get("body", "")
-
-        # Perform replacement
-        new_body = current_body.replace(search, replace)
-        count = current_body.count(search)
-
-        if count == 0:
-            return f"Search text not found in campaign {campaign_id}"
-
-        # Update campaign with new body
-        await client.update_campaign(
-            campaign_id=campaign_id,
-            name=campaign.get("name"),
-            subject=campaign.get("subject"),
-            body=new_body
-        )
+        await client.update_campaign(campaign_id, body=edit)
 
         return f"Successfully replaced {count} occurrence(s) in campaign {campaign_id}"
 
@@ -1883,33 +1906,21 @@ async def batch_replace_in_campaign_body(
     async def _batch_replace_logic() -> str:
         client = get_client()
 
-        # Fetch current campaign
-        result = await client.get_campaign(campaign_id)
-        campaign = result.get("data", {})
+        counts: list[str] = []
 
-        if not campaign:
-            return f"Campaign {campaign_id} not found"
+        def edit(body: str) -> str:
+            for number, item in enumerate(replacements, 1):
+                count = body.count(item.search)
+                if count == 0:
+                    raise ToolError(
+                        f"Replacement {number}: {item.search!r} not found in campaign "
+                        f"{campaign_id}. Nothing was changed."
+                    )
+                body = body.replace(item.search, item.replace)
+                counts.append(f"- {item.search!r}: {count}")
+            return body
 
-        new_body = campaign.get("body", "")
-        counts = []
-
-        for number, item in enumerate(replacements, 1):
-            count = new_body.count(item.search)
-            if count == 0:
-                raise ToolError(
-                    f"Replacement {number}: {item.search!r} not found in campaign "
-                    f"{campaign_id}. Nothing was changed."
-                )
-            new_body = new_body.replace(item.search, item.replace)
-            counts.append(f"- {item.search!r}: {count}")
-
-        # Update campaign with new body
-        await client.update_campaign(
-            campaign_id=campaign_id,
-            name=campaign.get("name"),
-            subject=campaign.get("subject"),
-            body=new_body
-        )
+        await client.update_campaign(campaign_id, body=edit)
 
         return f"Changes in campaign {campaign_id}:\n" + "\n".join(counts)
 

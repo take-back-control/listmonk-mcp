@@ -234,8 +234,9 @@ class TestSettingsAndPathBypasses:
             ("update_setting", {"key": "app.root_url/../../campaigns/316/status", "value": {}}),
             ("update_setting", {"key": "%2e%2e/campaigns/316/status", "value": {}}),
             ("gc_subscribers", {"gc_type": "../../campaigns/316/status"}),
-            ("gc_campaign_analytics", {"analytics_type": "../../subscribers/query/delete"}),
-            ("get_campaign_analytics", {"analytics_type": "../316/status", "campaign_ids": [316]}),
+            ("gc_campaign_analytics", {"analytics_type": "../../subscribers/query/delete", "before": "x"}),
+            ("get_campaign_analytics", {"analytics_type": "../316/status", "campaign_ids": [316],
+                                        "from_date": "x", "to_date": "x"}),
         ],
         ids=["dotdot", "nested-dotdot", "percent-encoded", "gc-type", "gc-analytics", "analytics"],
     )

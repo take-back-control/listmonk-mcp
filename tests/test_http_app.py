@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 from mcp.server.fastmcp.exceptions import ToolError
+from sse_starlette.sse import AppStatus
 from starlette.applications import Starlette
 from starlette.routing import Mount, Route
 from starlette.testclient import TestClient
+from test_auth import ACCEPT, HOST, TOKEN, _call, _session
 
 from listmonk_mcp import auth, metrics, server, transport
+from listmonk_mcp.client import ListmonkClient
+from listmonk_mcp.config import Config
 
 
 def _paths(app: Starlette) -> set[str]:
@@ -56,6 +61,50 @@ class TestPublicApp:
         # Starlette matches in order; a Mount at "/" would swallow "/health".
         paths = [getattr(route, "path", "") for route in public_app.routes]
         assert paths.index("/health") < paths.index("/mcp/")
+
+
+class TestUploadFitsTheRequestLimit:
+    @pytest.fixture(autouse=True)
+    def _fresh_sse_exit_event(self) -> Iterator[None]:
+        AppStatus.should_exit_event = None
+        yield
+        AppStatus.should_exit_event = None
+
+    @pytest.mark.parametrize("configured", [None, 8_000_000], ids=["default", "configured"])
+    def test_an_upload_at_the_limit_reaches_the_tool(
+        self, monkeypatch: pytest.MonkeyPatch, configured: int | None
+    ) -> None:
+        monkeypatch.setenv("LISTMONK_MCP_URL", "http://listmonk.invalid")
+        monkeypatch.setenv("LISTMONK_MCP_USERNAME", "u")
+        monkeypatch.setenv("LISTMONK_MCP_PASSWORD", "p")
+        monkeypatch.setenv(server.ENV_ALLOWED_HOSTS, HOST)
+        if configured is not None:
+            monkeypatch.setenv("LISTMONK_MCP_MAX_UPLOAD_BYTES", str(configured))
+
+        async def fake_create(config: Config) -> ListmonkClient:
+            return ListmonkClient(config)
+
+        monkeypatch.setattr(server, "create_client", fake_create)
+        settings = auth.AuthSettings(digests=(bytes.fromhex(auth.token_digest(TOKEN)),))
+        headers = {**ACCEPT, "Authorization": f"Bearer {TOKEN}"}
+        limit = configured or 5_120_000
+        with TestClient(
+            server.create_http_app(auth_settings=settings), base_url=f"http://{HOST}"
+        ) as http:
+            session = _session(http, TOKEN)
+
+            def upload(size: int) -> Any:
+                content = base64.encodebytes(bytes(size)).decode()  # with line breaks
+                return _call(http, session, headers, "tools/call", {
+                    "name": "upload_media_file",
+                    "arguments": {"content_base64": content, "filename": "a.png"},
+                })
+
+            # The tool's own answer, not a 413: zeros are no PNG.
+            at_limit = upload(limit)
+            assert at_limit.status_code == 200, at_limit.text
+            assert "not a valid PNG" in at_limit.text
+            assert upload(2 * limit).status_code == 413
 
 
 class TestHealthEndpoint:

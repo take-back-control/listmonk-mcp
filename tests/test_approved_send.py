@@ -51,6 +51,10 @@ class SendClient:
         self.sent.append(("status", campaign_id, status))
         return {"data": True}
 
+    async def archive_campaign(self, campaign_id: int, *, archive: bool, **_: Any) -> dict[str, Any]:
+        self.sent.append(("archive", campaign_id, archive))
+        return {"data": True}
+
     async def close(self) -> None:
         pass
 
@@ -164,6 +168,23 @@ class TestEverythingElseRefused:
         is_error, text = _tool(http, SEND_TOKEN, *SEND)
         assert is_error and "state" in text and send_client.sent == []
 
+    @pytest.mark.parametrize(("name", "args"), CAMPAIGN_PATHS, ids=IDS)
+    def test_a_scheduled_campaign_goes_back_to_draft_first(
+        self, http: TestClient, send_client: SendClient, name: str, args: dict[str, Any]
+    ) -> None:
+        # Listmonk refuses all of these too, but schedule_campaign had already
+        # saved the new date by then.
+        send_client.campaign["status"] = "scheduled"
+        is_error, text = _tool(http, SEND_TOKEN, name, args)
+        assert is_error and "set its status to draft first" in text and send_client.sent == []
+
+    def test_a_deleted_list_is_named_as_the_reason(
+        self, http: TestClient, send_client: SendClient
+    ) -> None:
+        send_client.campaign["lists"] = [{"id": 3, "name": "a"}, {"id": None, "name": "gone"}]
+        is_error, text = _tool(http, SEND_TOKEN, *SEND)
+        assert is_error and "deleted list" in text and send_client.sent == []
+
     def test_status_change_without_subject(self, http: TestClient, send_client: SendClient) -> None:
         is_error, _ = _tool(http, SEND_TOKEN, "change_campaign_status", {"campaign_id": 344, "status": "running"})
         assert is_error and send_client.sent == []
@@ -198,3 +219,17 @@ class TestIdentitySettings:
             auth.settings_from_env({auth.ENV_TOKEN_SHA256: auth.token_digest(READ_TOKEN),
                                     auth.ENV_SEND_TOKEN_SHA256: SEND_TOKEN})
         assert SEND_TOKEN not in str(caught.value)
+
+
+class TestArchive:
+    @pytest.mark.parametrize(
+        ("token", "archive", "allowed"),
+        [(READ_TOKEN, True, False), (READ_TOKEN, False, True), (SEND_TOKEN, True, True)],
+        ids=["read-publish", "read-remove", "send-publish"],
+    )
+    def test_only_the_send_identity_publishes(
+        self, http: TestClient, send_client: SendClient, token: str, archive: bool, allowed: bool
+    ) -> None:
+        is_error, _ = _tool(http, token, "archive_campaign", {"campaign_id": 344, "archive": archive})
+        assert is_error is not allowed
+        assert send_client.sent == ([("archive", 344, archive)] if allowed else [])
