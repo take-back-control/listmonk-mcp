@@ -1,0 +1,374 @@
+"""What an assistant is told, and what is refused, found by using the server
+against Listmonk v6.2.0: silent drops, claims that were not true, missing facts.
+
+``Listmonk`` answers like v6.2.0 where that matters; the rest is a plain 200.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+import httpx
+import pytest
+from mcp.server.fastmcp.exceptions import ToolError
+
+from listmonk_mcp import server
+from listmonk_mcp.client import ListmonkClient
+from listmonk_mcp.config import Config
+
+ADA = {"id": 7, "email": "ada.okafor@kanjo.sg", "name": "Ada Okafor", "status": "enabled",
+       "lists": [{"id": 9, "name": "Other", "subscription_status": "confirmed"},
+                 {"id": 3, "name": "Harbour News", "subscription_status": "unsubscribed"}]}
+PLUS = {"id": 8, "email": "ben+news@kanjo.sg", "name": "Ben (Desk)", "status": "enabled", "lists": []}
+LISTS = [{"id": 3, "name": "Harbour News", "uuid": "u-3", "type": "public", "optin": "double",
+          "status": "archived", "tags": ["old"], "created_at": "2024-05-06T07:08:09Z", "subscriber_count": 2}]
+TEMPLATES = {1: "campaign", 3: "tx", 4: "campaign_visual"}
+SETTINGS: dict[str, Any] = {
+    "app.batch_size": 1000, "app.lang": "en",
+    "app.check_updates": True, "app.site_name": "News", "app.notify_emails": [],
+    "privacy.domain_allowlist": None,
+    "maintenance.db": {"vacuum": False, "vacuum_cron_interval": "0 2 * * *"},
+}
+
+
+class Listmonk:
+    def __init__(self) -> None:
+        self.campaign: dict[str, Any] = {
+            "id": 9, "name": "Draft", "subject": "S", "status": "draft", "content_type": "html",
+            "template_id": 1, "lists": [{"id": 3, "name": "Harbour News"}], "body": "<p>Hi</p>"}
+        self.writes: list[tuple[str, str, Any]] = []
+        self.queries: list[dict[str, str]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path.removeprefix("/api")
+        if request.method != "GET":
+            body = json.loads(request.content) if request.content else None
+            self.writes.append((request.method, path, body))
+            if path.endswith("/status") and body["status"] in ("paused", "cancelled"):
+                return self.no(400, f"Only active campaigns can be {body['status']}.")
+            if path == "/subscribers/lists" and 999 in body["target_list_ids"]:
+                return self.no(500, "pq: insert violates foreign key SECRET")
+            return self.ok(self.campaign if path.startswith("/campaigns") else True)
+        self.queries.append(dict(request.url.params))
+        match path.strip("/").split("/"):
+            case ["subscribers"]:
+                # Listmonk reads it as a regular expression: name ~* $3 OR email ~* $3.
+                pattern = re.compile(request.url.params.get("search", ""), re.IGNORECASE)
+                rows = [p for p in (ADA, PLUS) if pattern.search(f"{p['name']}\n{p['email']}")]
+                return self.ok({"results": rows, "total": len(rows)})
+            case ["subscribers", "7"]:
+                return self.ok(ADA)
+            case ["lists"]:
+                return self.ok({"results": LISTS, "total": 1})
+            case ["lists", "3"]:
+                return self.ok(LISTS[0])
+            case ["templates", number] if int(number) in TEMPLATES:
+                return self.ok({"id": int(number), "type": TEMPLATES[int(number)]})
+            case ["campaigns", "9"]:
+                return self.ok(self.campaign)
+            case ["campaigns"]:
+                return self.ok({"results": [self.campaign], "total": 1})
+            case ["campaigns", "analytics", _]:
+                return self.ok([])
+            case ["bounces"]:
+                return self.ok({"results": [{"id": 6, "subscriber_id": 7, "email": ADA["email"]}], "total": 1})
+            case ["bounces", "6"]:
+                return self.ok({"id": 6, "email": ADA["email"]})
+            case ["settings"]:
+                return self.ok(SETTINGS)
+        return self.no(400, "not found")
+
+    @staticmethod
+    def ok(data: Any) -> httpx.Response:
+        return httpx.Response(200, json={"data": data})
+
+    @staticmethod
+    def no(status: int, message: str) -> httpx.Response:
+        return httpx.Response(status, json={"message": message})
+
+
+@pytest.fixture
+def listmonk(monkeypatch: pytest.MonkeyPatch) -> Listmonk:
+    fake = Listmonk()
+    config = Config(url="http://listmonk.test", username="u", password="p", max_retries=0,
+                    test_recipients="ada.okafor@kanjo.sg,ben+news@kanjo.sg,ghost@kanjo.sg")
+    client = ListmonkClient(config)
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(fake))
+    monkeypatch.setattr(server, "get_client", lambda: client)
+    monkeypatch.setattr(server, "_config", config)
+    return fake
+
+
+async def _call(tool: str, **args: Any) -> str:
+    content = await server.create_http_server().call_tool(tool, args)
+    return "\n".join(block.text for block in getattr(content, "content", content))
+
+
+async def _refused(listmonk: Listmonk, tool: str, **args: Any) -> str:
+    """The error of a call that must not have written anything."""
+    with pytest.raises(ToolError) as caught:
+        await _call(tool, **args)
+    assert listmonk.writes == []
+    return str(caught.value)
+
+
+class TestPeople:
+    async def test_part_of_a_name_or_address_finds_them(self, listmonk: Listmonk) -> None:
+        text = await _call("search_subscribers", text="okafor", page=2, per_page=5)
+        assert text == ("1 subscribers match (showing 1, page 2)\n"
+                        "- ID: 7 | ada.okafor@kanjo.sg | Ada Okafor | Status: enabled")
+        assert listmonk.queries == [{"search": "okafor", "page": "2", "per_page": "5"}]
+        assert "search_subscribers" in await _refused(listmonk, "get_subscriber_by_email", email="okafor")
+
+    @pytest.mark.parametrize("text", ["ben+news", "(desk)", "(", " ben+news\t"])
+    async def test_a_search_text_is_not_a_pattern(self, listmonk: Listmonk, text: str) -> None:
+        assert "- ID: 8 | ben+news@kanjo.sg" in await _call("search_subscribers", text=text)
+        assert (await _call("search_subscribers", text="b.n")).startswith("0 subscribers")
+
+    async def test_a_blank_search_does_not_list_everybody(self, listmonk: Listmonk) -> None:
+        assert "text is empty" in await _refused(listmonk, "search_subscribers", text=" ")
+
+    async def test_an_address_with_a_plus_is_found_and_gets_a_test(self, listmonk: Listmonk) -> None:
+        assert "Ben (Desk)" in await _call("get_subscriber_by_email", email=PLUS["email"])
+        assert "Not sent" not in await _call("test_campaign", campaign_id=9, subscribers=[PLUS["email"]])
+        assert listmonk.writes[0][2]["subscribers"] == [PLUS["email"]]
+
+    async def test_the_status_on_each_list_is_shown(self, listmonk: Listmonk) -> None:
+        text = await _call("get_subscriber_by_email", email=ADA["email"])
+        assert "- Harbour News (ID: 3): unsubscribed" in text
+        text = await _call("get_list_subscribers_tool", list_id=3)
+        assert "Status: enabled | Subscription: unsubscribed" in text
+
+    @pytest.mark.parametrize(("tool", "args"), [
+        ("manage_subscriber_lists", {"subscriber_ids": [7], "target_list_ids": [3]}),
+        ("patch_subscriber", {"subscriber_id": 7, "target_list_ids": [3]}),
+    ])
+    async def test_adding_says_that_an_unsubscribe_stays(
+        self, listmonk: Listmonk, tool: str, args: dict[str, Any]
+    ) -> None:
+        note = "Anyone who had unsubscribed stays unsubscribed"
+        assert note in await _call(tool, action="add", **args)
+        assert note not in await _call(tool, action="add", status="confirmed", **args)
+        assert "status" not in listmonk.writes[0][2]
+
+    async def test_blocklisting_by_update_also_unsubscribes(self, listmonk: Listmonk) -> None:
+        await _call("update_subscriber", subscriber_id=7, name="Ada", status=" Blocklisted ")
+        assert listmonk.writes == [
+            ("PATCH", "/subscribers/7", {"name": "Ada", "preconfirm_subscriptions": True}),
+            ("PUT", "/subscribers/7/blocklist", None),
+        ]
+        listmonk.writes.clear()
+        assert "use enabled, disabled or blocklisted" in await _refused(
+            listmonk, "update_subscriber", subscriber_id=7, name="Ada", status="blocked")
+
+    async def test_a_bounce_names_the_person(self, listmonk: Listmonk) -> None:
+        assert "sub 7 (ada.okafor@kanjo.sg)" in await _call("list_bounces")
+
+
+class TestUnknownIds:
+    @pytest.mark.parametrize(("tool", "args", "named"), [
+        ("blocklist_subscriber", {"subscriber_id": 7}, "7 (ada.okafor@kanjo.sg)"),
+        ("change_subscriber_status", {"subscriber_id": 7, "status": "blocklisted"}, "7 (ada.okafor@kanjo.sg)"),
+        ("patch_subscriber", {"subscriber_id": 7, "action": "blocklist"}, "7 (ada.okafor@kanjo.sg)"),
+        ("patch_subscriber", {"subscriber_id": 7, "action": "remove", "target_list_ids": [3]},
+         "7 (ada.okafor@kanjo.sg)"),
+        ("patch_subscriber", {"subscriber_id": 7, "action": "unsubscribe", "target_list_ids": [3]},
+         "7 (ada.okafor@kanjo.sg)"),
+        ("update_subscriber", {"subscriber_id": 7, "status": "blocklisted"}, ""),
+        ("set_default_template", {"template_id": 1}, "1"),
+        ("remove_subscriber", {"subscriber_id": 7}, "7 (ada.okafor@kanjo.sg)"),
+        ("delete_subscriber_bounces", {"subscriber_id": 7}, "7 (ada.okafor@kanjo.sg)"),
+        ("delete_mailing_list", {"list_id": 3}, "3 (Harbour News)"),
+        ("delete_bounce", {"bounce_id": 6}, "6 (ada.okafor@kanjo.sg)"),
+    ])
+    async def test_an_unknown_id_is_an_error_and_a_known_one_is_named(
+        self, listmonk: Listmonk, tool: str, args: dict[str, Any], named: str
+    ) -> None:
+        name = next(iter(args))
+        assert "not found" in await _refused(listmonk, tool, **{**args, name: 99999})
+        assert named in await _call(tool, **args)
+        assert len(listmonk.writes) == 1
+
+    @pytest.mark.parametrize(("tool", "arg"), [
+        ("blocklist_subscribers", "subscriber_ids"), ("delete_bounces", "bounce_ids"),
+        ("delete_campaigns", "campaign_ids"),
+    ])
+    async def test_a_bulk_call_claims_no_count(self, listmonk: Listmonk, tool: str, arg: str) -> None:
+        text = await _call(tool, **{arg: [7, 99999]})
+        assert "sent 2 ID(s) to Listmonk, which does not report unknown ones" in text
+        assert "Successfully" not in text
+
+    @pytest.mark.parametrize(("tool", "args"), [
+        ("manage_subscriber_lists", {"subscriber_ids": [7], "target_list_ids": [999], "action": "add"}),
+        ("add_subscriber", {"email": "ben@kanjo.sg", "name": "Ben", "lists": [999]}),
+    ])
+    async def test_a_server_error_says_what_to_check(
+        self, listmonk: Listmonk, tool: str, args: dict[str, Any]
+    ) -> None:
+        if tool == "add_subscriber":
+            listmonk.ok = lambda data: httpx.Response(200, json={"data": {"id": 8}})  # type: ignore[method-assign]
+        with pytest.raises(ToolError, match="check that the list and subscriber IDs exist") as caught:
+            await _call(tool, **args)
+        assert "SECRET" not in str(caught.value)
+
+
+class TestCampaigns:
+    @pytest.mark.parametrize(("args", "error"), [
+        ({"lists": [3, 777]}, "no list with ID 777"),
+        ({"template_id": 77}, "not found"),
+        ({"template_id": 0}, "not found"),
+        ({"template_id": 4}, "type campaign_visual"),
+        ({"template_id": 3}, "type tx"),
+    ])
+    async def test_what_listmonk_would_drop_is_refused(
+        self, listmonk: Listmonk, args: dict[str, Any], error: str
+    ) -> None:
+        assert error in await _refused(listmonk, "update_campaign", campaign_id=9, **args)
+        new = {"name": "N", "subject": "S", "lists": [3], **args}
+        assert error in await _refused(listmonk, "create_campaign", **new)
+
+    async def test_the_template_of_a_draft_can_be_changed(self, listmonk: Listmonk) -> None:
+        await _call("update_campaign", campaign_id=9, template_id=1)
+        assert listmonk.writes[0][2]["template_id"] == 1
+
+    async def test_a_visual_campaign_only_copies_a_visual_template(self, listmonk: Listmonk) -> None:
+        new = {"name": "N", "subject": "S", "lists": [3], "content_type": "visual"}
+        assert "No template is applied" in await _refused(
+            listmonk, "create_campaign", **new, template_id=4, body="<p>Hi</p>")
+        assert "type campaign_visual" in await _refused(listmonk, "create_campaign", **new, template_id=1)
+        listmonk.campaign["content_type"] = "visual"
+        assert "No template is applied" in await _refused(
+            listmonk, "update_campaign", campaign_id=9, template_id=1)
+        await _call("create_campaign", **new, template_id=4)
+        assert listmonk.writes[0][2]["template_id"] == 4
+
+    async def test_results_and_dates_are_in_the_text(self, listmonk: Listmonk) -> None:
+        assert "Sent" not in await _call("get_campaigns")
+        listmonk.campaign.update(status="finished", started_at="2026-10-13T08:00:00Z", sent=2,
+                                 to_send=5, views=4, clicks=3, bounces=1)
+        results = ["Sent: 2/5", "Views: 4", "Clicks: 3", "Bounces: 1", "Started: 2026-10-13T08:00:00Z"]
+        assert await _call("get_campaigns", status="finished") == (
+            "Found 1 campaigns (showing 1):\n- ID: 9 | Draft | Status: finished | Lists: [3] | "
+            + " | ".join(results))
+        assert "\n".join(results) + "\n\nBody:" in await _call("get_campaign", campaign_id=9)
+        listmonk.campaign.update(status="scheduled", started_at=None, send_at="2027-01-05T01:00:00Z")
+        for text in (await _call("get_campaigns", status="scheduled"), await _call("get_campaign", campaign_id=9)):
+            assert "Scheduled for: 2027-01-05T01:00:00Z" in text and "Sent" not in text
+
+    async def test_a_deleted_list_is_named_and_needs_a_new_one(self, listmonk: Listmonk) -> None:
+        listmonk.campaign["lists"] = [{"id": None, "name": "Old"}]
+        assert "Lists: [deleted list Old]" in await _call("get_campaigns")
+        assert "Lists: [deleted list Old]" in await _call("get_campaign", campaign_id=9)
+        assert "its list was deleted" in await _refused(listmonk, "update_campaign", campaign_id=9, name="N")
+        await _call("update_campaign", campaign_id=9, name="N", lists=[3])
+        assert listmonk.writes[0][2]["lists"] == [3]
+
+    @pytest.mark.parametrize("status", ["paused", "cancelled"])
+    async def test_a_refused_stop_names_the_way_out(self, listmonk: Listmonk, status: str) -> None:
+        with pytest.raises(ToolError, match="Only active .* set its status to draft to stop it"):
+            await _call("change_campaign_status", campaign_id=9, status=status)
+
+    async def test_a_test_names_who_got_nothing(self, listmonk: Listmonk) -> None:
+        text = await _call("test_campaign", campaign_id=9, subscribers=[ADA["email"], "ghost@kanjo.sg"])
+        assert text.endswith("to: ada.okafor@kanjo.sg. Not sent, no such subscriber: ghost@kanjo.sg")
+        assert listmonk.writes[0][2]["subscribers"] == [ADA["email"]]
+        listmonk.writes.clear()
+        assert "Not sent" in await _refused(
+            listmonk, "test_campaign", campaign_id=9, subscribers=["ghost@kanjo.sg"])
+
+    @pytest.mark.parametrize("template_id", [3, 4])
+    async def test_only_a_campaign_template_becomes_the_default(
+        self, listmonk: Listmonk, template_id: int
+    ) -> None:
+        error = await _refused(listmonk, "set_default_template", template_id=template_id)
+        assert "one of type campaign is needed" in error
+
+
+class TestAnalyticsDates:
+    @pytest.mark.parametrize(("to_date", "sent"), [
+        ("2026-10-14", "2026-10-14T23:59:59.999999"),
+        ("2026-10-14T12:00:00Z", "2026-10-14T12:00:00Z"),
+    ])
+    async def test_a_plain_end_date_covers_its_day(
+        self, listmonk: Listmonk, to_date: str, sent: str
+    ) -> None:
+        await _call("get_campaign_analytics", analytics_type="views", campaign_ids=[9],
+                    from_date="2026-10-14", to_date=to_date)
+        assert (listmonk.queries[0]["from"], listmonk.queries[0]["to"]) == ("2026-10-14", sent)
+
+    @pytest.mark.parametrize("field", ["from_date", "to_date"])
+    @pytest.mark.parametrize("date", ["13.10.2026", "2026-13-01", "20261014", "2026-10-13T00"])
+    async def test_another_format_is_refused(self, listmonk: Listmonk, field: str, date: str) -> None:
+        dates = {"from_date": "2026-10-13", "to_date": "2026-10-14", field: date}
+        error = await _refused(listmonk, "get_campaign_analytics", analytics_type="views",
+                               campaign_ids=[9], **dates)
+        assert f"invalid {field}" in error and listmonk.queries == []
+
+
+@pytest.mark.parametrize(("tool", "args", "allowed"), [
+    ("manage_subscriber_lists", {"subscriber_ids": [7], "target_list_ids": [3], "action": "add",
+                                 "status": "subscribed"}, "unconfirmed"),
+    ("patch_subscriber", {"subscriber_id": 7, "target_list_ids": [3], "action": "add",
+                          "status": "subscribed"}, "unconfirmed"),
+    ("add_subscriber", {"email": "ben@kanjo.sg", "name": "Ben", "lists": [], "status": "active"}, "disabled"),
+    ("get_campaigns", {"status": "sent"}, "scheduled"),
+    ("change_campaign_status", {"campaign_id": 9, "status": "stopped"}, "cancelled"),
+    ("create_mailing_list", {"name": "N", "optin": "triple"}, "double"),
+    ("update_mailing_list", {"list_id": 3, "type": "hidden"}, "private"),
+    ("create_campaign", {"name": "N", "subject": "S", "lists": [3], "type": "foo"}, "optin"),
+    ("create_campaign", {"name": "N", "subject": "S", "lists": [3], "content_type": "md"}, "markdown"),
+])
+async def test_a_wrong_value_is_answered_with_the_allowed_ones(
+    listmonk: Listmonk, tool: str, args: dict[str, Any], allowed: str
+) -> None:
+    assert allowed in await _refused(listmonk, tool, **args)
+    assert listmonk.queries == []
+
+
+async def test_the_list_overview_shows_what_tidying_up_needs(listmonk: Listmonk) -> None:
+    assert ("- ID: 3 | Harbour News | UUID: u-3 | Subscribers: 2 | Type: public | Opt-in: double | "
+            "Status: archived | Tags: old | Created: 2024-05-06") in await _call("get_mailing_lists")
+
+
+class TestSettings:
+    """Listmonk stores any JSON for any key, and then stops or cannot read its settings."""
+
+    @pytest.mark.parametrize(("key", "value", "error"), [
+        ("app.batch_size", "many", "a whole number"),
+        ("app.batch_size", "500", "a whole number"),
+        ("app.batch_size", True, "a whole number"),
+        ("app.batch_size", 10.5, "a whole number"),
+        ("app.batch_size", 10**20, "a whole number"),
+        ("app.batch_size", None, "a whole number"),
+        ("app.check_updates", 1, "true or false"),
+        ("app.site_name", 1, "a text"),
+        ("app.notify_emails", "desk@kanjo.sg", "a list of texts"),
+        ("app.notify_emails", [1], "a list of texts"),
+        ("privacy.domain_allowlist", {"a": 1}, "a list of texts"),
+        ("maintenance.db", {"vacuum": "x"}, "'vacuum' is true or false"),
+        ("maintenance.db", 1, "no other keys than vacuum, vacuum_cron_interval"),
+        ("maintenance.db", {"vacum": True}, "no other keys than vacuum"),
+        ("app.lang", "", "a language code"),
+        ("app.nonsense", 1, "no setting 'app.nonsense'"),
+        ("app.lang\n", "", "no setting"),
+    ])
+    async def test_a_value_that_would_break_listmonk_is_refused(
+        self, listmonk: Listmonk, key: str, value: Any, error: str
+    ) -> None:
+        assert error in await _refused(listmonk, "update_setting", key=key, value=value)
+
+    @pytest.mark.parametrize(("key", "value"), [
+        ("app.batch_size", 500), ("app.lang", "de"),
+        ("privacy.domain_allowlist", ["kanjo.sg"]), ("maintenance.db", {"vacuum": True}),
+    ])
+    async def test_a_fitting_value_is_stored(self, listmonk: Listmonk, key: str, value: Any) -> None:
+        await _call("update_setting", key=key, value=value)
+        assert listmonk.writes == [("PUT", f"/settings/{key}", value)]
+
+    async def test_unreadable_settings_are_not_changed(
+        self, listmonk: Listmonk, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(listmonk, "ok", lambda data: listmonk.no(500, "cannot unmarshal"))
+        assert re.search("HTTP 500", await _refused(listmonk, "update_setting", key="app.lang", value="de"))

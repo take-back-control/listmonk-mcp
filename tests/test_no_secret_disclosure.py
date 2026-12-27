@@ -9,6 +9,7 @@ tests stand a sentinel in for any such data and need no real payload.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import AsyncIterator
 
 import httpx
@@ -67,7 +68,7 @@ class TestNoCallerSql:
 
         (request,) = httpx_mock.get_requests()
         assert "query" not in request.url.params
-        assert request.url.params["search"] == email
+        assert request.url.params["search"] == re.escape(email)
         # Exact match only, chosen here, not by an expression sent to Listmonk.
         assert result["data"]["id"] == 4
 

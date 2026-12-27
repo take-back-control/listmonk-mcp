@@ -29,6 +29,14 @@ class ListmonkAPIError(Exception):
     """Base exception for Listmonk API errors."""
 
 
+class ListmonkServerError(ListmonkAPIError):
+    """A failure inside Listmonk, whose detail is withheld."""
+
+
+class SubscriberNotFound(ListmonkAPIError):
+    """No subscriber has this address."""
+
+
 class RequestValidationError(ListmonkAPIError):
     """A request refused before anything is sent to Listmonk."""
 
@@ -242,6 +250,46 @@ def _is_past(send_at: Any) -> bool:
     return isinstance(send_at, str) and datetime.fromisoformat(send_at) <= datetime.now(UTC)
 
 
+def _inclusive_end(name: str, value: str) -> str:
+    """The end of an analytics period; a plain date covers its whole day."""
+    _check_date(name, value)
+    # No zone: like a plain date, it is read in the database's own.
+    return f"{value}T23:59:59.999999" if len(value) == 10 else value
+
+
+def _check_date(name: str, value: str) -> None:
+    try:
+        if not re.match(r"\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}|$)", value):
+            raise ValueError
+        datetime.fromisoformat(value)
+    except ValueError:
+        raise RequestValidationError(
+            f"invalid {name} {value!r}; use a date such as 2026-01-31 or 2026-01-31T10:00:00Z"
+        ) from None
+
+
+def _setting_needs(value: Any, current: Any) -> str | None:
+    """What a setting must be when ``value`` cannot replace ``current``."""
+    if isinstance(current, dict):
+        if not isinstance(value, dict) or value.keys() - current.keys():
+            return f"an object with no other keys than {', '.join(current)}"
+        for key, item in value.items():
+            if needs := _setting_needs(item, current[key]):
+                return f"an object in which {key!r} is {needs}"
+        return None
+    if isinstance(current, bool):
+        return None if isinstance(value, bool) else "true or false"
+    if isinstance(current, str):
+        return None if isinstance(value, str) else "a text"
+    if isinstance(current, int | float):
+        # Listmonk has only whole numbers, and cannot read 500.0 as one.
+        whole = isinstance(value, int) and not isinstance(value, bool) and abs(value) < 2**31
+        return None if whole else "a whole number"
+    # A list, or null for one never set.
+    texts = isinstance(value, list) and all(isinstance(item, str) for item in value)
+    return None if texts else "a list of texts"
+
+
 def _is_masked(value: Any) -> bool:
     """Whether a settings value holds a secret as get_settings masks it."""
     if isinstance(value, dict):
@@ -262,6 +310,7 @@ class ListmonkClient:
         self._campaign_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
+        self._settings_lock = asyncio.Lock()
 
     async def __aenter__(self) -> "ListmonkClient":
         """Async context manager entry."""
@@ -365,7 +414,7 @@ class ListmonkClient:
         if status >= 500 or _DB_ERROR_TEXT.search(error_message):
             ref = uuid.uuid4().hex[:12]
             logger.warning("Listmonk returned HTTP %d; detail withheld (ref %s)", status, ref)
-            raise ListmonkAPIError(f"Listmonk returned HTTP {status} (ref {ref})")
+            raise ListmonkServerError(f"Listmonk returned HTTP {status} (ref {ref})")
         raise ListmonkAPIError(error_message)
 
     # Health and Authentication
@@ -385,13 +434,27 @@ class ListmonkClient:
         caller input is ever sent as SQL (see AGENTS.md).
         """
         wanted = email.strip().lower()
-        params = {"search": email.strip(), "per_page": 100}
+        params = {"search": re.escape(email.strip()), "per_page": 100}
         response = await self._request("GET", "/api/subscribers", params=params)
 
         for row in (response.get("data") or {}).get("results") or []:
             if isinstance(row, dict) and str(row.get("email", "")).strip().lower() == wanted:
                 return {"data": row}
-        raise ListmonkAPIError(f"Subscriber with email {email} not found")
+        raise SubscriberNotFound(
+            f"Subscriber with email {email} not found. search_subscribers finds people "
+            "by part of a name or address."
+        )
+
+    async def search_subscribers(self, text: str, page: int = 1, per_page: int = 20) -> dict[str, Any]:
+        """Find subscribers by part of a name or address. ``text`` is never SQL.
+
+        Listmonk reads ``search`` as a regular expression, so it is escaped.
+        """
+        text = text.strip()
+        if not text:
+            raise RequestValidationError("text is empty; give part of a name or address")
+        params = {"search": re.escape(text), "page": page, "per_page": per_page}
+        return await self._request("GET", "/api/subscribers", params=params)
 
     # Every subscriber create and update below sends no lists and
     # preconfirm_subscriptions: true. That is what keeps Listmonk v6.1.0's
@@ -521,7 +584,10 @@ class ListmonkClient:
         }
         if status is not None:
             data["status"] = status
-        return await self._request("PUT", "/api/subscribers/lists", json_data=data)
+        try:
+            return await self._request("PUT", "/api/subscribers/lists", json_data=data)
+        except ListmonkServerError as e:
+            raise ListmonkAPIError(f"{e}; check that the list and subscriber IDs exist") from None
 
     async def get_subscriber_activity(self, subscriber_id: int) -> dict[str, Any]:
         """Get a subscriber's activity log (opt-ins, bounces, list changes)."""
@@ -681,6 +747,9 @@ class ListmonkClient:
         tags: list[str] | None = None
     ) -> dict[str, Any]:
         """Create a new campaign."""
+        await self._check_lists(lists)
+        if template_id is not None:
+            await self._check_template(template_id, content_type, imports=not body)
         data: dict[str, Any] = {
             "name": name,
             "subject": subject,
@@ -692,10 +761,36 @@ class ListmonkClient:
 
         if body:
             data["body"] = body
-        if template_id:
+        if template_id is not None:
             data["template_id"] = template_id
 
         return await self._request("POST", "/api/campaigns", json_data=data)
+
+    # Listmonk drops an unknown list or an unusable template and reports success.
+    async def _check_lists(self, list_ids: list[int]) -> None:
+        data = (await self.get_lists()).get("data") or []
+        rows = data.get("results") or [] if isinstance(data, dict) else data
+        if unknown := sorted(set(list_ids) - {row.get("id") for row in rows}):
+            raise RequestValidationError(
+                f"There is no list with ID {', '.join(map(str, unknown))}. Nothing was changed."
+            )
+
+    async def _check_template(self, template_id: int, content_type: Any, imports: bool = False) -> None:
+        """``imports``: a new visual campaign without a body takes that of a visual template."""
+        wanted = "campaign"
+        if content_type == "visual":
+            if not imports:
+                raise RequestValidationError(
+                    "No template is applied to a visual campaign. Leave out template_id. "
+                    "Nothing was changed."
+                )
+            wanted = "campaign_visual"
+        kind = ((await self.get_template(template_id)).get("data") or {}).get("type")
+        if kind != wanted:
+            raise RequestValidationError(
+                f"Template {template_id} has the type {kind}; one of type {wanted} "
+                f"is needed here. Nothing was changed."
+            )
 
     async def update_campaign(
         self,
@@ -704,7 +799,8 @@ class ListmonkClient:
         subject: str | None = None,
         lists: list[int] | None = None,
         body: str | Callable[[str], str] | None = None,
-        tags: list[str] | None = None
+        tags: list[str] | None = None,
+        template_id: int | None = None,
     ) -> dict[str, Any]:
         """Update an existing campaign.
 
@@ -724,7 +820,16 @@ class ListmonkClient:
                 )
             data = self._saved_campaign_fields(camp)
             if lists is not None:
+                await self._check_lists(lists)
                 data["lists"] = lists
+            elif not data["lists"]:
+                raise RequestValidationError(
+                    f"Campaign {campaign_id} was not changed: its list was deleted. Give lists in "
+                    "update_campaign to edit it. To send it through this server, create it again."
+                )
+            if template_id is not None:
+                await self._check_template(template_id, camp.get("content_type"))
+                data["template_id"] = template_id
             if name is not None:
                 data["name"] = name
             if subject is not None:
@@ -897,11 +1002,16 @@ class ListmonkClient:
             analytics_type: One of "views", "clicks", "links", "bounces".
             campaign_ids: Campaigns to fetch analytics for.
             from_date: ISO date lower bound.
-            to_date: ISO date upper bound.
+            to_date: ISO date upper bound, inclusive.
         """
         if analytics_type not in ("views", "clicks", "links", "bounces"):
             raise RequestValidationError(f"invalid analytics_type {analytics_type!r}")
-        params = {"id": [str(cid) for cid in campaign_ids], "from": from_date, "to": to_date}
+        _check_date("from_date", from_date)
+        params = {
+            "id": [str(cid) for cid in campaign_ids],
+            "from": from_date,
+            "to": _inclusive_end("to_date", to_date),
+        }
         return await self._request("GET", f"/api/campaigns/analytics/{analytics_type}", params=params)
 
     # Template Operations
@@ -962,7 +1072,11 @@ class ListmonkClient:
         return await self._request("DELETE", f"/api/templates/{template_id}")
 
     async def set_default_template(self, template_id: int) -> dict[str, Any]:
-        """Mark a template as the default for its type."""
+        """Mark a campaign template as the default for new campaigns.
+
+        For any other ID Listmonk reports success and leaves no default at all.
+        """
+        await self._check_template(template_id, None)
         return await self._request("PUT", f"/api/templates/{template_id}/default")
 
     async def preview_template_body(
@@ -983,8 +1097,12 @@ class ListmonkClient:
     # These could redirect all mail, change who may log in, or run a script in
     # an admin's browser, each of which gets around the send gate. The public
     # pages share the admin pages' origin and login cookie.
+    # A wrong value for bounce handling, uploads or the sending speed can keep
+    # Listmonk from starting or publish the server's files, and nobody sets these
+    # through an assistant.
     _ADMIN_ONLY_SETTING = re.compile(
-        r"^(smtp|messengers|security|appearance\.admin|appearance\.public\.custom_js)(\.|$)"
+        r"^(smtp|messengers|security|appearance\.admin|appearance\.public\.custom_js"
+        r"|bounce|upload|app\.concurrency|app\.message_rate)(\.|$)"
     )
 
     async def update_setting(self, key: str, value: Any) -> dict[str, Any]:
@@ -999,14 +1117,29 @@ class ListmonkClient:
         if not self._SETTING_KEY.match(key):
             raise RequestValidationError(f"invalid settings key {key!r}")
         if self._ADMIN_ONLY_SETTING.match(key):
-            raise RequestValidationError(f"change {key!r} in the Listmonk admin UI")
+            raise RequestValidationError(
+                f"{key!r} is changed in the Listmonk admin pages, not here. Nothing was changed."
+            )
         if _is_masked(value):
             # get_settings masks secrets; storing the mask would destroy the secret.
             raise RequestValidationError(
                 f"The value for {key!r} contains a masked secret, which would replace the "
                 "saved one. Change this setting in the Listmonk admin UI."
             )
-        return await self._request("PUT", f"/api/settings/{key}", json_data=value)
+        async with self._settings_lock:
+            self._check_setting(key, value, (await self.get_settings()).get("data") or {})
+            return await self._request("PUT", f"/api/settings/{key}", json_data=value)
+
+    @staticmethod
+    def _check_setting(key: str, value: Any, saved: dict[str, Any]) -> None:
+        """Refuse a value that Listmonk stores but then cannot start with or read."""
+        if key not in saved:
+            raise RequestValidationError(f"There is no setting {key!r}. Nothing was changed.")
+        needs = _setting_needs(value, saved[key])
+        if needs is None and key == "app.lang" and not value:
+            needs = "a language code such as 'en'"
+        if needs is not None:
+            raise RequestValidationError(f"{key!r} needs {needs}. Nothing was changed.")
 
     async def reload_app(self) -> dict[str, Any]:
         """Trigger a hot-reload of the Listmonk app."""

@@ -170,9 +170,13 @@ class TestDestructiveToolsMakeExactlyTheirRequest:
         tool: str, args: dict[str, Any], method: str, url: str,
     ) -> None:
         httpx_mock.add_response(method=method, url=url, json={"data": True})
+        # Some read the record first, to name it.
+        httpx_mock.add_response(method="GET", json={"data": {"email": "a@example.test", "name": "News"}},
+                                is_optional=True)
         result = await server.mcp.call_tool(tool, args)
         assert "Error" not in _text(result)
-        assert [(r.method, str(r.url)) for r in httpx_mock.get_requests()] == [(method, url)]
+        writes = [(r.method, str(r.url)) for r in httpx_mock.get_requests() if r.method != "GET"]
+        assert writes == [(method, url)]
 
 
 @pytest.mark.parametrize("args", [{}, {"bounce_ids": []}])
@@ -391,8 +395,9 @@ async def test_gc_sends_the_date_under_listmonks_name(
 @pytest.mark.parametrize(("tool", "args"), [
     ("gc_campaign_analytics", {"analytics_type": "links", "before": "2020-01-01T00:00:00Z"}),
     ("gc_subscribers", {"gc_type": "unconfirmed"}),
-    ("update_setting", {"key": "bounce.mailboxes", "value": [{"scan_interval": "30m", "password": "••••••••"}]}),
-    ("update_setting", {"key": "bounce.postmark", "value": {"enabled": True, "password": "••••"}}),
+    ("update_setting", {"key": "app.site_name", "value": "••••••••"}),
+    ("update_setting", {"key": "maintenance.db", "value": {"vacuum": True, "password": "••••"}}),
+    ("update_setting", {"key": "app.notify_emails", "value": ["••••"]}),
     ("update_mailing_list", {"list_id": 3, "description": ""}),
 ])
 async def test_what_listmonk_cannot_do_or_would_corrupt_is_refused_unsent(
@@ -445,4 +450,5 @@ async def test_list_changes_are_named_properly(
     httpx_mock.add_response(json={"data": True})
     text = _text(await server.mcp.call_tool("manage_subscriber_lists", {
         "subscriber_ids": [1], "target_list_ids": [2], "action": action}))
-    assert text == f"Successfully {done} 1 subscriber(s) on 1 list(s)"
+    assert text.startswith(f"Successfully {done} 1 subscriber(s) on 1 list(s). ")
+    assert ("does not report unknown IDs" in text) == (action != "add")

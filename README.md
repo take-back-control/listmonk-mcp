@@ -43,9 +43,9 @@ package, not this fork. Use the container image or run it from source.
 | `gc_unconfirmed_subscriptions` | write · destructive | Delete unconfirmed double-opt-in subscriptions older than the given timestamp. |
 | `get_about_info` | read | Get version / build / runtime info about this Listmonk instance. |
 | `get_bounce` | read | Get a single bounce record by ID. |
-| `get_campaign` | read | Get a specific campaign by ID including its full body content. |
+| `get_campaign` | read | Get a specific campaign by ID including its results, send date and full body content. |
 | `get_campaign_analytics` | read | Get campaign analytics (views, clicks, links, or bounces). |
-| `get_campaigns` | read | Get all campaigns with optional status filter. |
+| `get_campaigns` | read | Get all campaigns with optional status filter, with their results and send dates. |
 | `get_dashboard_charts` | read | Get dashboard chart data (campaign views, link clicks over time). |
 | `get_dashboard_counts` | read | Get dashboard counts (subscribers, lists, campaigns, etc). |
 | `get_import_status` | read | Get the status of the current/last subscriber import. |
@@ -56,7 +56,7 @@ package, not this fork. Use the container image or run it from source.
 | `get_settings` | read | Get the full server settings document. |
 | `get_subscriber_activity` | read | Get a subscriber's campaign views and link clicks. |
 | `get_subscriber_bounces` | read | Get bounce records for a single subscriber. |
-| `get_subscriber_by_email` | read | Find a subscriber by email address: ID, name, status, lists and attributes. |
+| `get_subscriber_by_email` | read | Find a subscriber by email address: ID, name, status, lists with the subscription status of each, and attributes. |
 | `get_template` | read | Get a specific template by ID including its full body content. |
 | `get_templates` | read | Get all email templates. |
 | `list_bounces` | read | List bounce records with pagination and filtering. |
@@ -68,12 +68,13 @@ package, not this fork. Use the container image or run it from source.
 | `remove_subscriber` | write · destructive | Remove a subscriber from Listmonk. |
 | `replace_in_campaign_body` | write · destructive | Search and replace text in a campaign body (simple string matching). |
 | `schedule_campaign` | write · additive · reaches others | Schedule a campaign for future delivery. |
+| `search_subscribers` | read | Find subscribers by part of their name or email address, on any list or none. |
 | `send_campaign` | write · additive · reaches others | Send a campaign to its lists now. |
-| `set_default_template` | write · destructive | Mark a template as the default for its type. |
+| `set_default_template` | write · destructive | Mark a template of type campaign as the default for new campaigns. |
 | `test_campaign` | write · additive · reaches others | Send a test of a campaign to specific email addresses without affecting list members. |
 | `update_campaign` | write · destructive | Update an existing campaign. |
 | `update_mailing_list` | write · destructive | Update an existing mailing list. |
-| `update_setting` | write · destructive | Update a single settings key, except mail server, messenger, login, admin-page and public script settings. |
+| `update_setting` | write · destructive | Update a single settings key, except mail server, messenger, login, admin-page, public script, bounce, upload and sending speed settings, which are changed in the Listmonk admin pages. Refuses values Listmonk could not start with. |
 | `update_subscriber` | write · destructive | Update the given fields of a subscriber. |
 | `update_template` | write · destructive | Update an existing email template. To make it the default, use set_default_template. |
 | `upload_media_file` | write · additive | Upload an image (jpg, jpeg, png, gif, webp, svg) to Listmonk. |
@@ -115,7 +116,7 @@ from the request's bearer token, never from an argument; the read token can
 never send, and the two tokens must differ.
 
 A scheduled campaign cannot be edited, sent or moved to another date: set it to
-`draft` first, then send or schedule it with a new approval. `send_campaign` clears a
+`draft` first (`paused` and `cancelled` work only on a running one), then send or schedule it with a new approval. `send_campaign` clears a
 saved send date, so the campaign goes out now. Template edits are not checked, so changing a template
 can change a scheduled campaign that uses it.
 
@@ -123,7 +124,8 @@ can change a scheduled campaign that uses it.
 `LISTMONK_MCP_TEST_RECIPIENTS` to a comma-separated list of the operator's own
 addresses. `test_campaign` then sends a campaign test when every recipient is on
 that list, compared case-insensitively, and refuses the whole test if any
-recipient is not. Unset or empty keeps every test refused. Nothing else
+recipient is not. An address that is not a subscriber gets nothing, and the result
+names it. Unset or empty keeps every test refused. Nothing else
 opens: sends, schedules and sending status changes stay refused whatever the
 list holds.
 

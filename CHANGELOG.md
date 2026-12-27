@@ -4,10 +4,37 @@ All notable changes to this fork of listmonk-mcp. Format:
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). 0.5.0 is the first
 public release; its changes are relative to 0.4.1.
 
-## [Unreleased]
+## [0.8.0] - 2026-12-28
+
+### Added
+
+- `search_subscribers` finds people by part of their name or email address.
+- `update_campaign` can change the template of a campaign.
+
+### Changed
+
+- An argument a tool does not have is an error. Before, it was ignored and the call reported success.
+- Answers come once, as text. Programs that read `structuredContent.result` must read the text instead.
+- `get_campaigns` and `get_campaign` show sent, views, clicks, bounces and start, and the date of a scheduled campaign.
+- `get_subscriber_by_email` and `get_list_subscribers_tool` show whether someone is confirmed, unconfirmed or unsubscribed on a list.
+- `get_mailing_lists` also shows opt-in, status, tags and creation date, and `list_bounces` the address of each person.
+- Adding people to a list without a status says that new entries are unconfirmed and unsubscribed people stay unsubscribed.
+- `update_setting` refuses all `bounce` and `upload` settings, `app.concurrency` and `app.message_rate`. Change them in the Listmonk admin pages.
+- Wrong status, type, opt-in and date values get an error that names what is allowed instead of "HTTP 500".
+- Bulk blocklist and delete calls say how many IDs were sent, because Listmonk does not report unknown ones.
 
 ### Fixed
 
+- `update_setting` refuses unknown settings and values that Listmonk could not start with or read.
+- `set_default_template` refuses an unknown ID and a template that is not of type `campaign`. Before, no template was the default afterwards.
+- `get_subscriber_by_email` finds addresses with a plus sign.
+- `create_campaign` and `update_campaign` refuse unknown lists and templates that do not fit. Before, they were dropped without a word.
+- Blocking or deleting a subscriber, list or bounce that does not exist is an error, and the result names what was changed.
+- `update_subscriber` with status `blocklisted` also unsubscribes, like `blocklist_subscriber`.
+- `get_campaign_analytics` includes the whole end date.
+- `test_campaign` names addresses that got nothing because they are not subscribers.
+- Pausing or cancelling a scheduled campaign says to set it to `draft` instead.
+- A deleted list is shown as such in a campaign, and editing that campaign says that it needs a new list.
 - An argument that is too long or contains broken characters gets an error that says so. Before, it said "unexpected server error".
 
 ## [0.7.0] - 2026-12-27

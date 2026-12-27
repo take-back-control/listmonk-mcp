@@ -198,6 +198,7 @@ class TestSubscriberWritesUseSafeRequests:
     async def test_blocklisting_uses_the_blocklist_endpoint(
         self, real_client: ListmonkClient, httpx_mock: HTTPXMock
     ) -> None:
+        httpx_mock.add_response(method="GET", url=f"{URL}/api/subscribers/7", json={"data": {"id": 7}})
         httpx_mock.add_response(method="PUT", url=f"{URL}/api/subscribers/7/blocklist",
                                 json={"data": True})
         await server.mcp.call_tool("change_subscriber_status",
@@ -250,17 +251,24 @@ class TestSettingsAndPathBypasses:
     @pytest.mark.parametrize("key", [
         "smtp", "messengers", "security.oidc", "appearance.admin.custom_js",
         "appearance.public.custom_js",
+        "bounce.enabled", "bounce.webhooks_enabled", "bounce.sendgrid_key", "bounce.sendgrid_enabled",
+        "bounce.ses_enabled", "bounce.azure", "bounce.postmark", "bounce.forwardemail",
+        "bounce.lettermint", "bounce.mailboxes", "bounce.actions", "upload.provider",
+        "upload.filesystem.upload_path", "upload.s3.url", "upload.extensions", "app.concurrency",
+        "app.message_rate",
     ])
-    async def test_settings_that_get_around_the_gate_are_refused(
+    async def test_settings_for_the_admin_pages_are_refused(
         self, real_client: ListmonkClient, httpx_mock: HTTPXMock, key: str
     ) -> None:
-        with pytest.raises(ToolError, match="admin UI"):
+        with pytest.raises(ToolError, match="is changed in the Listmonk admin pages"):
             await server.mcp.call_tool("update_setting", {"key": key, "value": "x"})
         assert httpx_mock.get_requests() == []
 
     async def test_a_legitimate_settings_key_still_works(
         self, real_client: ListmonkClient, httpx_mock: HTTPXMock
     ) -> None:
+        httpx_mock.add_response(method="GET", url=f"{URL}/api/settings",
+                                json={"data": {"app.site_name": "Old"}})
         httpx_mock.add_response(method="PUT", url=f"{URL}/api/settings/app.site_name",
                                 json={"data": True})
         result = await server.mcp.call_tool("update_setting",
@@ -332,6 +340,9 @@ class RecordingClient:
 
     def __init__(self) -> None:
         self.tests: list[tuple[int, list[str]]] = []
+
+    async def get_subscriber_by_email(self, email: str) -> dict[str, Any]:
+        return {"data": {"email": email}}
 
     async def test_campaign(self, campaign_id: int, subscribers: list[str]) -> dict[str, Any]:
         self.tests.append((campaign_id, subscribers))

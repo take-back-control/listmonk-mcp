@@ -78,6 +78,33 @@ lists, and membership changes only through `PUT /api/subscribers/lists`.
 - A tool name in a request is caller-controlled: unregistered names share one metric
   label. No exception text, address, campaign body or credential in a label.
 
+## Settings
+
+Listmonk v6.2.0 stores any JSON for any key and restarts. Measured or read in its source:
+
+- It stops at the start with a text in a number, an empty `app.lang`, another
+  `upload.provider` than `filesystem` or `s3`, an enabled bounce mailbox that is not
+  `pop`, an enabled SendGrid webhook with a valid key that is not an EC key, or too
+  large a product of `app.concurrency` and `app.message_rate`, for which it reserves memory.
+- It starts, but cannot read its settings any more, with `10.5` or `500.0` in a number
+  or a number in a list of texts.
+- It serves the folder in `upload.filesystem.upload_path` to everyone, without a login.
+  With `.` that includes its own `config.toml`.
+
+A key that can stop the start or publish files and that nobody sets through an assistant goes into
+`_ADMIN_ONLY_SETTING`, not into a check of its values. `_check_setting` checks the rest.
+Check a new Listmonk version for more.
+
+## Answers
+
+- Listmonk answers 200 for an unknown ID in blocklist and delete calls, and drops an
+  unknown list, an unusable template and an unknown content type from a campaign.
+  Read first and refuse; the read serves the report, it does not guard a send.
+- An unknown or non-campaign template set as default leaves no default at all.
+- `search` for subscribers is a regular expression: send it through `re.escape`.
+- Tools have no output schema, or every answer goes out twice. `kit.js` is shared and
+  expects structured data, so `campaigns.js` has its own `resultData`.
+
 ## HTTP transport
 
 - Every `/mcp/` request needs a bearer token, also inside a session: the session id

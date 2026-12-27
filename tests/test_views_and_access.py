@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -90,6 +92,24 @@ class TestWrongArguments:
             "- `lists` input should be a valid list"
         )
 
+    @pytest.mark.parametrize(("tool", "args", "unknown"), [
+        ("blocklist_bounced_subscribers", {"subscriber_ids": [4]}, "subscriber_ids"),
+        ("list_bounces", {"subscriber_id": 20}, "subscriber_id"),
+        ("batch_replace_in_campaign_body",
+         {"campaign_id": 9, "replacements": [{"search": "a", "replace": "b", "regex": True}]},
+         "replacements.0.regex"),
+    ])
+    async def test_an_unknown_argument_is_an_error(
+        self, monkeypatch: pytest.MonkeyPatch, tool: str, args: dict[str, Any], unknown: str
+    ) -> None:
+        # No client: a call that got through would fail with another error.
+        async with create_connected_server_and_client_session(_server(monkeypatch)) as client:
+            answer = await client.call_tool(tool, args)
+        assert answer.isError
+        assert answer.content[0].text == (  # type: ignore[union-attr]
+            f"{tool} did not run:\n- `{unknown}` is not an argument of this tool"
+        )
+
 
 class TestView:
     async def test_the_result_carries_the_data_and_the_same_text(
@@ -100,11 +120,30 @@ class TestView:
             tools = {tool.name: tool for tool in (await client.list_tools()).tools}
             assert tools["get_campaigns"].meta == views.CAMPAIGNS
             answer = await client.call_tool("get_campaigns", {})
-            assert answer.structuredContent == {"result": answer.content[0].text}  # type: ignore[union-attr]
+            assert "- ID: 1 | News" in answer.content[0].text  # type: ignore[union-attr]
+            # The text once: not repeated here, and not described in the tool list.
+            assert answer.structuredContent is None
+            assert all(tool.outputSchema is None for tool in tools.values())
             assert answer.meta is not None
             data = answer.meta[views.DATA_KEY]
             assert data["campaigns"][0]["lists"] == ["Readers"]
             assert "SECRET-BODY" not in str(data)
+
+    @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+    def test_the_page_accepts_an_answer_without_structured_content(self) -> None:
+        # The page's own script, with a stand-in for everything of the browser.
+        script = """
+            const any = new Proxy(function () {}, {
+              get: (_, key) => key === Symbol.toPrimitive ? () => "" : any,
+              set: () => true, apply: () => any, construct: () => any });
+            const page = { document: any, window: any, addEventListener: any, matchMedia: any, CSS: any, Intl };
+            const vm = require("node:vm"), answer = { content: [{ type: "text", text: "Found 1" }] };
+            const run = `(() => { ${require("node:fs").readFileSync(0, "utf8")}; return resultData; })()`;
+            console.log(JSON.stringify(vm.runInNewContext(run, page)(answer)));
+        """
+        source = views.ui_file("kit.js") + views.ui_file("campaigns.js")
+        done = subprocess.run(["node", "-e", script], input=source, capture_output=True, text=True)
+        assert done.stdout == '{"result":"Found 1"}\n', done.stderr
 
     async def test_the_page_can_be_read_and_is_announced(
         self, monkeypatch: pytest.MonkeyPatch

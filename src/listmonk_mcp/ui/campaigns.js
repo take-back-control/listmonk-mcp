@@ -52,6 +52,12 @@ function draw(focus) {
 }
 let width = 0;
 addEventListener("resize", () => { if (width !== innerWidth) { width = innerWidth; if (state.data?.analytics) draw(); } });
+/** Replaces the one in kit.js, which expects structured data: here the text is for reading and the data is in _meta. */
+function resultData(answer) {
+  const text = (answer?.content || []).find((c) => c.type === "text")?.text;
+  if (answer?.isError) throw new Error(text || "The server could not answer this request.");
+  return { result: text };
+}
 start({ name: "campaigns", result: (data, answer) => {
   state.data = answer?._meta?.["listmonk-mcp/view"];
   state.data ? draw() : show(h("p", { class: "note", style: { "white-space": "pre-line" } }, String(data.result ?? "There is nothing to show for this answer.")));

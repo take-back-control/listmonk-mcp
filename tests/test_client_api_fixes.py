@@ -20,6 +20,14 @@ import pytest
 from listmonk_mcp.client import ListmonkAPIError, ListmonkClient
 from listmonk_mcp.config import Config
 
+SETTINGS: dict[str, Any] = {
+    "appearance.public.custom_css": "",
+    "app.batch_size": 1000,
+    "app.check_updates": True,
+    "app.notify_emails": [],
+    "maintenance.db": {"vacuum": False, "vacuum_cron_interval": "0 2 * * *"},
+}
+
 CAMPAIGN: dict[str, Any] = {
     "id": 7,
     "name": "August newsletter",
@@ -90,6 +98,8 @@ class StubListmonk:
                     self._record_and_reply(True)
                 elif self.path.startswith("/api/campaigns/"):
                     self._record_and_reply(CAMPAIGN)
+                elif self.path == "/api/settings":
+                    self._record_and_reply(SETTINGS)
                 else:
                     self._record_and_reply({})
 
@@ -299,19 +309,20 @@ class TestUpdateSettingSendsRawValue:
         assert recorded.raw_body == b'"body {}"'
 
     @pytest.mark.parametrize(
-        "value",
-        [42, True, False, ["a", "b"], {"nested": "object"}],
+        ("key", "value"),
+        [("app.batch_size", 42), ("app.check_updates", True), ("app.check_updates", False),
+         ("app.notify_emails", ["a", "b"]), ("maintenance.db", {"vacuum": True})],
         ids=["int", "true", "false", "array", "object"],
     )
     async def test_non_string_values_are_not_wrapped_either(
-        self, client: ListmonkClient, stub: StubListmonk, value: Any
+        self, client: ListmonkClient, stub: StubListmonk, key: str, value: Any
     ) -> None:
         async with client:
-            await client.update_setting("some.key", value)
+            await client.update_setting(key, value)
 
-        recorded = stub.last("PUT", "/api/settings/some.key")
+        recorded = stub.last("PUT", f"/api/settings/{key}")
 
-        # Mutation: as above. The `{"nested": "object"}` case is the one that
+        # Mutation: as above. The object case is the one that
         # makes the wrapper invisible to a naive assertion — a wrapped body is
         # also a JSON object, so asserting only "the body is a dict" would stay
         # green against the bug.
@@ -326,22 +337,15 @@ class TestUpdateSettingSendsRawValue:
             value, separators=(",", ":")
         ).encode()
 
-    async def test_a_null_value_sends_an_empty_body(
+    async def test_a_null_value_is_refused(
         self, client: ListmonkClient, stub: StubListmonk
     ) -> None:
-        """Pins a limitation, not a fix: `None` is not expressible as `null`.
-
-        httpx reads `json=None` as "no JSON body" rather than as the JSON value
-        `null`, so `update_setting(key, None)` sends nothing at all and
-        listmonk's UpdateSettingsByKey binds an empty RawMessage. Whether any
-        setting needs a null is a question for someone with the settings
-        document in front of them; this records what happens today so that a
-        change to it is visible rather than discovered.
-        """
+        """httpx sends ``json=None`` as an empty body, and no setting needs a null."""
         async with client:
-            await client.update_setting("some.key", None)
+            with pytest.raises(ListmonkAPIError, match="needs a whole number"):
+                await client.update_setting("app.batch_size", None)
 
-        assert stub.last("PUT", "/api/settings/some.key").raw_body == b""
+        assert "PUT" not in {r.method for r in stub.requests}
 
 
 class TestScheduleCampaignSavesSendAtFirst:

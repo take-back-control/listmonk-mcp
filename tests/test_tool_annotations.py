@@ -62,6 +62,7 @@ EXPECTED_HINTS: dict[str, tuple[bool, bool, bool, bool]] = {
     "get_subscriber_by_email": (True, False, True, False),
     "get_subscriber_bounces": (True, False, True, False),
     "delete_subscriber_bounces": (False, True, True, False),
+    "search_subscribers": (True, False, True, False),
     "list_bounces": (True, False, True, False),
     "get_bounce": (True, False, True, False),
     "delete_bounce": (False, True, True, False),
