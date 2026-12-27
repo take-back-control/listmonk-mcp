@@ -31,7 +31,7 @@ Which permissions the credential has is the operator's decision
 For most work, point `LISTMONK_MCP_URL` at a stub. To find out what Listmonk does,
 run a throwaway `listmonk/listmonk:v6.1.0` with its own Postgres, SMTP pointed at
 a mail catcher and only `@example.test` addresses. Seed an API user into `users`
-(`type='api'`, the token is the plaintext `password`, read at startup) and mount a
+(`type='api'`, the token is the plaintext `password`, read at startup; v6.2.0 stores a hash, so create the user through `POST /api/users` there) and mount a
 tmpfs at `/listmonk/uploads`, or media upload fails.
 
 ## Sending mail

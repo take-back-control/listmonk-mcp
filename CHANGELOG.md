@@ -4,6 +4,20 @@ All notable changes to this fork of listmonk-mcp. Format:
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). 0.5.0 is the first
 public release; its changes are relative to 0.4.1.
 
+## [Unreleased]
+
+### Changed
+
+- `send_campaign`, `schedule_campaign` and `test_campaign` refuse a campaign with a placeholder that Listmonk does not know. Before, such a campaign ended as finished without a single email.
+- `delete_template` is refused while a scheduled, running or paused campaign uses the template, and names the drafts that change.
+- `get_mailing_lists` shows how many people are confirmed, unconfirmed and unsubscribed.
+- The tools say that disabled people still get campaigns, and that `update_subscriber` cannot remove attributes.
+
+### Fixed
+
+- A name with line breaks from the public sign-up form can no longer look like another person or an instruction in the subscriber tools.
+- A page past the end gives the total instead of an error or "none", and an unknown list is an error.
+
 ## [0.8.0] - 2026-12-28
 
 ### Added

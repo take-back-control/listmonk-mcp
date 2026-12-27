@@ -118,7 +118,7 @@ never send, and the two tokens must differ.
 A scheduled campaign cannot be edited, sent or moved to another date: set it to
 `draft` first (`paused` and `cancelled` work only on a running one), then send or schedule it with a new approval. `send_campaign` clears a
 saved send date, so the campaign goes out now. Template edits are not checked, so changing a template
-can change a scheduled campaign that uses it.
+can change a scheduled campaign that uses it. Deleting one that a scheduled, running or paused campaign uses is refused.
 
 **One opening without approval: test sends to the owner's own addresses.** Set
 `LISTMONK_MCP_TEST_RECIPIENTS` to a comma-separated list of the operator's own

@@ -45,6 +45,9 @@ class RequestValidationError(ListmonkAPIError):
 # interpolated argument to another endpoint: update_setting("../campaigns/316/
 # status") was PUT /api/campaigns/316/status, a campaign send past the gate.
 # Database error text in a Listmonk message (lib/pq errors, SQLSTATE codes).
+# A placeholder that fails for everyone. Other faults of a preview can come
+# from its made-up subscriber, who has none of the attributes of a real one.
+_UNKNOWN_FIELD = re.compile(r"can't evaluate field \w+ in type (?!interface)")
 _DB_ERROR_TEXT = re.compile(r"\bpq:|SQLSTATE|\bERROR:\s", re.IGNORECASE)
 
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_.:-]+$")
@@ -731,6 +734,17 @@ class ListmonkClient:
 
         return await self._request("GET", "/api/campaigns", params=params)
 
+    async def campaigns_with_template(self, template_id: int, status: str) -> list[int]:
+        """The IDs of the campaigns in this status that use the template."""
+        found: list[int] = []
+        for page in itertools.count(1):
+            data = (await self.get_campaigns(page, 100, status)).get("data") or {}
+            rows = data.get("results") or []
+            found += [c["id"] for c in rows if c.get("template_id") == template_id]
+            if not rows or page * 100 >= data.get("total", 0):
+                break
+        return found
+
     async def get_campaign(self, campaign_id: int) -> dict[str, Any]:
         """Get campaign by ID."""
         return await self._request("GET", f"/api/campaigns/{campaign_id}")
@@ -857,6 +871,18 @@ class ListmonkClient:
             "attribs": camp.get("attribs") or {},
         }
 
+    async def _check_placeholders(self, campaign_id: int) -> None:
+        """Refuse a campaign with an unknown placeholder. Listmonk would mark
+        it finished without a single email, and it cannot be started again."""
+        try:
+            await self.get_campaign_preview(campaign_id)
+        except ListmonkAPIError as e:
+            if _UNKNOWN_FIELD.search(str(e)):
+                raise ListmonkAPIError(
+                    f"Campaign {campaign_id} has a placeholder that Listmonk does not know, "
+                    f"so nothing was sent or scheduled: {e}"
+                ) from None
+
     async def send_campaign(self, campaign_id: int) -> dict[str, Any]:
         """Send a campaign immediately.
 
@@ -865,6 +891,7 @@ class ListmonkClient:
         cleared first and the stored status is read back.
         """
         async with self._campaign_lock(campaign_id):
+            await self._check_placeholders(campaign_id)
             camp = (await self.get_campaign(campaign_id)).get("data") or {}
             if camp.get("send_at"):
                 update = {**self._saved_campaign_fields(camp), "send_at": None}
@@ -900,6 +927,7 @@ class ListmonkClient:
         cannot clear them.
         """
         async with self._campaign_lock(campaign_id):
+            await self._check_placeholders(campaign_id)
             camp = (await self.get_campaign(campaign_id)).get("data") or {}
             update = {**self._saved_campaign_fields(camp), "send_at": send_at}
             await self._request("PUT", f"/api/campaigns/{campaign_id}", json_data=update)
@@ -927,6 +955,7 @@ class ListmonkClient:
         the test handler looks them up by email and silently sends nothing
         if no record matches.
         """
+        await self._check_placeholders(campaign_id)
         current = await self.get_campaign(campaign_id)
         camp = current.get("data", {})
 

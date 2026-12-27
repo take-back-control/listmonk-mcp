@@ -444,15 +444,28 @@ _ADD_NOTE = (
 _BULK_NOTE = "to Listmonk, which does not report unknown ones"
 
 
+_DISABLED_NOTE = "Disabled people still get campaigns; unsubscribe or blocklist them to stop those."
+
+
+def _outside(value: Any) -> str:
+    """A value anyone can enter through the public sign-up form, on one line
+    and without the separator, so that it cannot pass for another row."""
+    text = "".join(c if c.isprintable() or c == "\u200d" else " " for c in str(value))
+    return " ".join(text.split()).replace("|", "\\|")
+
+
 async def _subscriber_label(client: ListmonkClient, subscriber_id: int) -> str:
     """``7 (ada@example.com)``. Fails for an unknown ID, for which Listmonk's
     own blocklist and delete calls report success."""
     data = (await client.get_subscriber(subscriber_id)).get("data") or {}
-    return f"{subscriber_id} ({data.get('email')})"
+    return f"{subscriber_id} ({_outside(data.get('email'))})"
 
 
 def _subscriber_row(sub: dict[str, Any]) -> str:
-    return f"- ID: {sub.get('id')} | {sub.get('email')} | {sub.get('name')} | Status: {sub.get('status', 'unknown')}"
+    return (
+        f"- ID: {sub.get('id')} | {_outside(sub.get('email'))} | {_outside(sub.get('name'))} | "
+        f"Status: {sub.get('status', 'unknown')}"
+    )
 
 
 @mcp.tool(annotations=_ADDITIVE_TOOL)
@@ -519,11 +532,13 @@ async def update_subscriber(
         subscriber_id: ID of the subscriber to update
         email: New email address
         name: New name
-        status: New status (enabled, disabled, blocklisted). Blocklisting also
-            unsubscribes from every list.
+        status: New status (enabled, disabled, blocklisted). Disabled people
+            still get campaigns. Blocklisting stops them and unsubscribes from
+            every list.
         lists: Makes the subscriber's lists exactly these when given. New
             subscriptions are added unconfirmed; no opt-in email is sent.
-        attributes: New custom attributes
+        attributes: Custom attributes to add or change. The others stay; none
+            can be removed here.
     """
     normalized = None if status is None else status.strip().lower()
 
@@ -548,7 +563,8 @@ async def update_subscriber(
         if blocklist:
             await client.blocklist_subscriber(subscriber_id)
 
-        return f"Successfully updated subscriber {subscriber_id}"
+        note = f". {_DISABLED_NOTE}" if normalized == "disabled" else ""
+        return f"Successfully updated subscriber {subscriber_id}{note}"
 
     return await safe_execute_async(_update_subscriber_logic)  # type: ignore[no-any-return]
 
@@ -578,7 +594,8 @@ async def change_subscriber_status(subscriber_id: int, status: str) -> str:
 
     Args:
         subscriber_id: ID of the subscriber
-        status: New status (enabled, disabled, blocklisted)
+        status: New status (enabled, disabled, blocklisted). Disabled people
+            still get campaigns; blocklisted ones do not.
     """
     async def _change_status_logic() -> str:
         client = get_client()
@@ -592,7 +609,8 @@ async def change_subscriber_status(subscriber_id: int, status: str) -> str:
         else:
             raise ToolError(f"unknown subscriber status {status!r}; use enabled, disabled or blocklisted")
 
-        return f"Successfully changed subscriber {label} status to {status}"
+        note = f". {_DISABLED_NOTE}" if normalized == "disabled" else ""
+        return f"Successfully changed subscriber {label} status to {status}{note}"
 
     return await safe_execute_async(_change_status_logic)  # type: ignore[no-any-return]
 
@@ -819,17 +837,17 @@ async def list_bounces(
         client = get_client()
         result = await client.get_bounces(page=page, per_page=per_page, campaign_id=campaign_id, source=source)
         data = result.get("data", {})
-        bounces = data.get("results", []) if isinstance(data, dict) else data
+        bounces = (data.get("results") if isinstance(data, dict) else data) or []
         total = data.get("total", 0) if isinstance(data, dict) else len(bounces)
 
         if not bounces:
-            return "No bounces found."
+            return f"No bounces on page {page} (total {total})."
 
         rows = []
         for b in bounces:
             rows.append(
                 f"- ID: {b.get('id')} | {b.get('created_at')} | {b.get('type')} | "
-                f"sub {b.get('subscriber_id')} ({b.get('email', '?')}) | campaign {_bounce_campaign(b)} | {b.get('source', '?')}"
+                f"sub {b.get('subscriber_id')} ({_outside(b.get('email', '?'))}) | campaign {_bounce_campaign(b)} | {b.get('source', '?')}"
             )
         return f"Found {total} bounces (showing {len(bounces)}):\n" + "\n".join(rows)
 
@@ -943,13 +961,15 @@ async def get_subscriber_by_email(email: str) -> str:
             f"- {lst.get('name')} (ID: {lst.get('id')}): {lst.get('subscription_status')}"
             for lst in subscriber.get('lists', [])
         )
-        attributes_items = "\n".join(f"- **{k}:** {v}" for k, v in subscriber.get('attribs', {}).items())
+        attributes_items = "\n".join(
+            f"- **{_outside(k)}:** {_outside(v)}" for k, v in (subscriber.get('attribs') or {}).items()
+        )
 
         return f"""# Subscriber Details
 
 **ID:** {subscriber.get('id')}
-**Email:** {subscriber.get('email')}
-**Name:** {subscriber.get('name')}
+**Email:** {_outside(subscriber.get('email'))}
+**Name:** {_outside(subscriber.get('name'))}
 **Status:** {subscriber.get('status')}
 **Created:** {subscriber.get('created_at')}
 **Updated:** {subscriber.get('updated_at')}
@@ -991,12 +1011,20 @@ async def search_subscribers(
 
 
 # List Management Tools
+def _list_size(lst: dict[str, Any]) -> str:
+    """The total with its parts, as in ``65 (confirmed 57, unsubscribed 8)``."""
+    parts = ", ".join(f"{k} {v}" for k, v in sorted((lst.get("subscriber_statuses") or {}).items()))
+    return f"{lst.get('subscriber_count', 0)}" + (f" ({parts})" if parts else "")
+
+
 @mcp.tool(annotations=_READ_ONLY_TOOL)
 async def get_mailing_lists() -> str:
     """
     Get all mailing lists.
 
     Returns their IDs, UUIDs, names, subscriber counts, types, opt-in, status, tags and creation dates.
+    The count includes people who unsubscribed; they get no campaigns. On a
+    double opt-in list only confirmed people do.
     """
     async def _get_lists_logic() -> str:
         client = get_client()
@@ -1013,7 +1041,7 @@ async def get_mailing_lists() -> str:
             list_items.append(
                 f"- ID: {lst.get('id')} | {lst.get('name')} | "
                 f"UUID: {lst.get('uuid')} | "
-                f"Subscribers: {lst.get('subscriber_count', 0)} | "
+                f"Subscribers: {_list_size(lst)} | "
                 f"Type: {lst.get('type', 'unknown')} | "
                 f"Opt-in: {lst.get('optin', 'unknown')} | "
                 f"Status: {lst.get('status', 'unknown')} | "
@@ -1123,7 +1151,8 @@ async def get_list_subscribers_tool(
 ) -> str:
     """
     Get subscribers for a specific mailing list. "Status" is that of the person,
-    "Subscription" that on this list; unsubscribed people get no campaigns.
+    "Subscription" that on this list. Unsubscribed and blocklisted people get no
+    campaigns; disabled people do.
 
     Args:
         list_id: ID of the mailing list
@@ -1139,8 +1168,10 @@ async def get_list_subscribers_tool(
         )
 
         data = result.get("data", {})
-        subscribers = data.get("results", []) if isinstance(data, dict) else data
+        subscribers = (data.get("results") if isinstance(data, dict) else data) or []
         total = data.get("total", 0) if isinstance(data, dict) else len(subscribers)
+        if not total:
+            await client.get_list(list_id)  # Fails for an unknown list.
         rows = []
         for sub in subscribers:
             subscription = next(
@@ -1203,7 +1234,7 @@ async def get_campaigns(
 
         views.give(campaigns=[views.campaign(c) for c in campaigns or []], total=total)
         if not campaigns:
-            return "No campaigns found."
+            return f"No campaigns on page {page} (total {total})."
 
         campaign_items = []
         for c in campaigns:
@@ -1378,7 +1409,7 @@ async def send_campaign(campaign_id: int, subject: str, ctx: Context) -> str:  #
         client = get_client()
         await client.send_campaign(campaign_id)
 
-        return f"Successfully sent campaign {campaign_id}"
+        return f"Started sending campaign {campaign_id}. get_campaign shows how many got it."
 
     return await safe_execute_async(_send_campaign_logic)  # type: ignore[no-any-return]
 
@@ -1735,16 +1766,26 @@ async def update_template(
 @mcp.tool(annotations=_OVERWRITE_TOOL)
 async def delete_template(template_id: int) -> str:
     """
-    Delete an email template.
+    Delete an email template. Drafts that use it get the default template.
+    Refused while a campaign that is scheduled, running or paused uses it.
 
     Args:
         template_id: ID of the template to delete
     """
     async def _delete_template_logic() -> str:
         client = get_client()
+        for status in ("scheduled", "running", "paused"):
+            users = await client.campaigns_with_template(template_id, status)
+            if users:
+                raise ToolError(
+                    f"Template {template_id} was not deleted: {status} campaigns use it "
+                    f"({', '.join(map(str, users))}) and would go out with the default template."
+                )
+        drafts = await client.campaigns_with_template(template_id, "draft")
         await client.delete_template(template_id)
 
-        return f"Successfully deleted template {template_id}"
+        note = f". Drafts that now use the default template: {', '.join(map(str, drafts))}" if drafts else ""
+        return f"Successfully deleted template {template_id}{note}"
 
     return await safe_execute_async(_delete_template_logic)  # type: ignore[no-any-return]
 

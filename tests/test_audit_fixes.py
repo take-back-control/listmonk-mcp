@@ -172,7 +172,7 @@ class TestDestructiveToolsMakeExactlyTheirRequest:
         httpx_mock.add_response(method=method, url=url, json={"data": True})
         # Some read the record first, to name it.
         httpx_mock.add_response(method="GET", json={"data": {"email": "a@example.test", "name": "News"}},
-                                is_optional=True)
+                                is_optional=True, is_reusable=True)
         result = await server.mcp.call_tool(tool, args)
         assert "Error" not in _text(result)
         writes = [(r.method, str(r.url)) for r in httpx_mock.get_requests() if r.method != "GET"]
@@ -331,6 +331,7 @@ class TestCampaignSendDate:
     async def test_a_campaign_that_was_only_scheduled_is_not_reported_as_sent(
         self, real_client: ListmonkClient, httpx_mock: HTTPXMock
     ) -> None:
+        httpx_mock.add_response(method="GET", url=f"{URL}/api/campaigns/9/preview", text="<p>Hi</p>")
         httpx_mock.add_response(method="GET", url=f"{URL}/api/campaigns/9", json={"data": CAMPAIGN})
         httpx_mock.add_response(method="PUT", url=f"{URL}/api/campaigns/9/status",
                                 json={"data": {**CAMPAIGN, "status": "running"}})
@@ -342,6 +343,7 @@ class TestCampaignSendDate:
     async def test_an_unreadable_status_after_the_start_says_so(
         self, real_client: ListmonkClient, httpx_mock: HTTPXMock
     ) -> None:
+        httpx_mock.add_response(method="GET", url=f"{URL}/api/campaigns/9/preview", text="<p>Hi</p>")
         httpx_mock.add_response(method="GET", url=f"{URL}/api/campaigns/9", json={"data": CAMPAIGN})
         httpx_mock.add_response(method="PUT", url=f"{URL}/api/campaigns/9/status", json={"data": {}})
         httpx_mock.add_response(method="GET", url=f"{URL}/api/campaigns/9", status_code=502)
