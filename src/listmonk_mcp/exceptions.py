@@ -4,6 +4,7 @@ import logging
 import uuid
 from typing import Any
 
+import httpx
 from mcp.server.fastmcp.exceptions import ToolError
 
 from .client import ListmonkAPIError
@@ -20,6 +21,10 @@ async def safe_execute_async(func: Any) -> Any:
         raise
     except ListmonkAPIError as e:
         raise ToolError(str(e)) from None
+    except (httpx.InvalidURL, UnicodeEncodeError):
+        raise ToolError(
+            "An argument is too long or contains broken characters. Shorten or retype it."
+        ) from None
     except Exception:
         # Never return the traceback or the exception text: both carry
         # internals (paths, library state) to whoever called the tool. Log it

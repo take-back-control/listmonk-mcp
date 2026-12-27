@@ -71,6 +71,13 @@ class TestNoTracebackLeak:
         with pytest.raises(ToolError):
             await safe_execute_async(refuse)
 
+    @pytest.mark.parametrize("email", ["x" * 200_000, "\ud83d"])
+    async def test_an_unusable_argument_is_named_as_the_cause(
+        self, real_client: ListmonkClient, email: str
+    ) -> None:
+        with pytest.raises(ToolError, match="too long or contains broken characters"):
+            await server.mcp.call_tool("get_subscriber_by_email", {"email": email})
+
     async def test_a_listmonk_failure_is_an_error_with_listmonks_reason(
         self, real_client: ListmonkClient, httpx_mock: HTTPXMock
     ) -> None:
