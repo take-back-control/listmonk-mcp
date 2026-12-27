@@ -50,7 +50,7 @@ class RequestValidationError(ListmonkAPIError):
 # attributes differ from those of a real one.
 _UNKNOWN_FIELD = re.compile(
     r"can't evaluate field \S+ in type \*?(models|manager)\."
-    r"|at <\.(Subscriber|Campaign)\.(?!Attribs\b)[^>]*>: can't evaluate field"
+    r"|at <\(?\$?\.(Subscriber|Campaign)\)?\.(?!Attribs\b)[^>]*>: can't evaluate field"
 )
 _DB_ERROR_TEXT = re.compile(r"\bpq:|SQLSTATE|\bERROR:\s", re.IGNORECASE)
 

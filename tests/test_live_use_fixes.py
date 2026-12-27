@@ -405,9 +405,10 @@ async def test_an_unknown_placeholder_stops_the_send(listmonk: Listmonk, start: 
     listmonk.preview_error = f"{where}.Vorname>: can't evaluate field Vorname in type *models.Subscriber"
     with pytest.raises(ListmonkAPIError, match="field Vorname"):
         await start(server.get_client())
-    listmonk.preview_error = f"{where}.Name.First>: can't evaluate field First in type string"
-    with pytest.raises(ListmonkAPIError, match="field First"):
-        await start(server.get_client())
+    for name in (".Subscriber.Name", "$.Subscriber.Name", "(.Subscriber).Name"):
+        listmonk.preview_error = f"at <{name}.First>: can't evaluate field First in type string"
+        with pytest.raises(ListmonkAPIError, match="field First"):
+            await start(server.get_client())
     assert listmonk.writes == []
     # The preview's made-up subscriber lacks what a real one has.
     for error in ("nil pointer evaluating interface {}.city", "can't evaluate field city in type interface {}",
