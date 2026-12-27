@@ -441,7 +441,7 @@ class ListmonkClient:
             if isinstance(row, dict) and str(row.get("email", "")).strip().lower() == wanted:
                 return {"data": row}
         raise SubscriberNotFound(
-            f"Subscriber with email {email} not found. search_subscribers finds people "
+            f"Subscriber with email {email[:320]} not found. search_subscribers finds people "
             "by part of a name or address."
         )
 

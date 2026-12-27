@@ -127,6 +127,9 @@ class TestPeople:
         assert "- ID: 8 | ben+news@kanjo.sg" in await _call("search_subscribers", text=text)
         assert (await _call("search_subscribers", text="b.n")).startswith("0 subscribers")
 
+    async def test_a_very_long_address_is_not_repeated_in_full(self, listmonk: Listmonk) -> None:
+        assert len(await _refused(listmonk, "get_subscriber_by_email", email="a" * 9000)) < 1000
+
     async def test_a_blank_search_does_not_list_everybody(self, listmonk: Listmonk) -> None:
         assert "text is empty" in await _refused(listmonk, "search_subscribers", text=" ")
 
