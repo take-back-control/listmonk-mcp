@@ -33,7 +33,7 @@ from .config import Config, load_config, validate_config, without_login
 from .exceptions import safe_execute_async
 from .tool_access import ToolAccess, reads
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 # Set by the container image at build time; see the Dockerfile.
 ENV_BUILD_REVISION = "LISTMONK_MCP_BUILD_REVISION"
