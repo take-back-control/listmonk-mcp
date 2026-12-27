@@ -48,7 +48,10 @@ class RequestValidationError(ListmonkAPIError):
 # A placeholder that fails for everyone: a field that Listmonk's own records
 # lack. Other faults of a preview can come from its made-up subscriber, whose
 # attributes differ from those of a real one.
-_UNKNOWN_FIELD = re.compile(r"can't evaluate field \S+ in type \*?(models|manager)\.")
+_UNKNOWN_FIELD = re.compile(
+    r"can't evaluate field \S+ in type \*?(models|manager)\."
+    r"|at <\.(Subscriber|Campaign)\.(?!Attribs\b)[^>]*>: can't evaluate field"
+)
 _DB_ERROR_TEXT = re.compile(r"\bpq:|SQLSTATE|\bERROR:\s", re.IGNORECASE)
 
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_.:-]+$")
@@ -983,11 +986,14 @@ class ListmonkClient:
         if status == "running":
             return await self.send_campaign(campaign_id)
         if status == "scheduled":
-            await self._check_placeholders(campaign_id)
+            async with self._campaign_lock(campaign_id):
+                await self._check_placeholders(campaign_id)
+                return await self._set_campaign_status(campaign_id, status)
+        return await self._set_campaign_status(campaign_id, status)
+
+    async def _set_campaign_status(self, campaign_id: int, status: str) -> dict[str, Any]:
         return await self._request(
-            "PUT",
-            f"/api/campaigns/{campaign_id}/status",
-            json_data={"status": status},
+            "PUT", f"/api/campaigns/{campaign_id}/status", json_data={"status": status}
         )
 
     async def archive_campaign(
