@@ -26,10 +26,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from . import auth, metrics, send_gate, transport
+from . import auth, metrics, send_gate, start_page, transport, views
 from .client import ListmonkAPIError, ListmonkClient, create_client
 from .config import Config, load_config, validate_config
 from .exceptions import safe_execute_async
+from .tool_access import ToolAccess, reads
 
 __version__ = "0.6.0"
 
@@ -190,13 +191,14 @@ class InstrumentedFastMCP(FastMCP):
         # the module docstring in `metrics` claims.
         label = name if self._tool_manager.get_tool(name) is not None else UNKNOWN_TOOL
         started = time.perf_counter()
+        views.begin()
         try:
-            result = await super().call_tool(name, arguments)
+            result = views.finish(await super().call_tool(name, arguments))
         except Exception:
             metrics.record_tool_call(label, "error", time.perf_counter() - started)
             raise
         metrics.record_tool_call(label, "ok", time.perf_counter() - started)
-        return result
+        return result  # type: ignore[no-any-return]
 
 
 def get_version() -> str:
@@ -217,10 +219,9 @@ mcp = FastMCP("Listmonk MCP Server")
 
 
 def _copy_tools(target: FastMCP) -> None:
-    """Copy tools registered on the module-level decorator server onto ``target``."""
-    if hasattr(mcp, '_tool_manager') and hasattr(mcp._tool_manager, '_tools'):
-        for tool_name, tool_func in mcp._tool_manager._tools.items():
-            target._tool_manager._tools[tool_name] = tool_func
+    """Copy the offered tools from the module-level decorator server onto ``target``."""
+    target._tool_manager._tools.update(ToolAccess().choose(mcp._tool_manager._tools))
+    views.register(target)
 
 
 def create_production_server() -> FastMCP:
@@ -321,7 +322,7 @@ def create_http_app(
 ) -> Starlette:
     """Build the public ASGI app: ``/mcp/`` plus ``/health``.
 
-    Every path but ``/health`` is behind bearer authentication
+    Every path but ``/health`` and the start page ``/`` is behind bearer authentication
     (:mod:`listmonk_mcp.auth`), checked before the MCP session manager sees
     the request. ``auth_settings`` defaults to the environment and raises
     :class:`auth.AuthConfigError` when it is missing, so the process does not
@@ -335,12 +336,14 @@ def create_http_app(
     settings = auth_settings if auth_settings is not None else auth.settings_from_env()
     server = http_server if http_server is not None else create_http_server()
     app = server.streamable_http_app()
-    app.add_middleware(auth.BearerAuthMiddleware, settings=settings, exempt_paths=frozenset({"/health"}))
+    app.add_middleware(auth.BearerAuthMiddleware, settings=settings, exempt_paths=frozenset({"/", "/health"}))
     # Added last, so it is outermost and logs the 401s the auth layer answers.
     app.add_middleware(transport.AccessLogMiddleware)
     # Prepended rather than registered via FastMCP.custom_route: the app is
     # already ours here, and one wiring site is easier to keep true than two.
     app.router.routes.insert(0, Route("/health", health_endpoint, methods=["GET"]))
+    page = start_page.StartPage(start_page.address())
+    app.router.routes.insert(0, Route("/", page.show, methods=["GET"]))
     session_manager_lifespan = app.router.lifespan_context
 
     @asynccontextmanager
@@ -1014,7 +1017,7 @@ async def get_list_subscribers_tool(
 
 
 # Campaign Management Tools
-@mcp.tool(annotations=_READ_ONLY_TOOL)
+@mcp.tool(annotations=_READ_ONLY_TOOL, meta=views.CAMPAIGNS)
 async def get_campaigns(
     status: str | None = None,
     page: int = 1,
@@ -1036,6 +1039,7 @@ async def get_campaigns(
         campaigns = data.get("results", []) if isinstance(data, dict) else data
         total = data.get("total", 0) if isinstance(data, dict) else len(campaigns)
 
+        views.give(campaigns=[views.campaign(c) for c in campaigns], total=total)
         if not campaigns:
             return "No campaigns found."
 
@@ -1053,7 +1057,7 @@ async def get_campaigns(
     return await safe_execute_async(_get_campaigns_logic)  # type: ignore[no-any-return]
 
 
-@mcp.tool(annotations=_READ_ONLY_TOOL)
+@mcp.tool(annotations=_READ_ONLY_TOOL, meta=views.CAMPAIGNS)
 async def get_campaign(campaign_id: int) -> str:
     """
     Get a specific campaign by ID including its full body content.
@@ -1066,6 +1070,7 @@ async def get_campaign(campaign_id: int) -> str:
         result = await client.get_campaign(campaign_id)
 
         campaign = result.get("data", {})
+        views.give(campaign=views.campaign(campaign))
         body = campaign.get('body', 'No content')
         lists_str = ", ".join(str(lst.get("id")) for lst in campaign.get("lists", []))
 
@@ -1367,13 +1372,14 @@ async def delete_campaigns(campaign_ids: list[int]) -> str:
     return await safe_execute_async(_delete_campaigns_logic)  # type: ignore[no-any-return]
 
 
-@mcp.tool(annotations=_READ_ONLY_TOOL)
+@mcp.tool(annotations=_READ_ONLY_TOOL, meta=views.CAMPAIGNS)
 async def get_running_campaign_stats() -> str:
     """Get live stats for currently running campaigns (sent, to_send, rate)."""
     async def _stats_logic() -> str:
         client = get_client()
         result = await client.get_running_campaign_stats()
         data = result.get("data", [])
+        views.give(campaigns=[views.campaign(c) for c in data or []], running=True)
         if not data:
             return "No campaigns are currently running."
 
@@ -1391,7 +1397,7 @@ async def get_running_campaign_stats() -> str:
     return await safe_execute_async(_stats_logic)  # type: ignore[no-any-return]
 
 
-@mcp.tool(annotations=_READ_ONLY_TOOL)
+@mcp.tool(annotations=_READ_ONLY_TOOL, meta=views.CAMPAIGNS)
 async def get_campaign_analytics(
     analytics_type: str,
     campaign_ids: list[int],
@@ -1412,6 +1418,7 @@ async def get_campaign_analytics(
         result = await client.get_campaign_analytics(
             analytics_type, campaign_ids, from_date=from_date, to_date=to_date
         )
+        views.give(analytics=result.get("data") or [], type=analytics_type)
         return f"Analytics ({analytics_type}) for campaigns {campaign_ids}: {result.get('data', [])}"
 
     return await safe_execute_async(_analytics_logic)  # type: ignore[no-any-return]
@@ -1935,6 +1942,28 @@ cli_app = typer.Typer(
 )
 
 
+def _check_config(selected: str) -> None:
+    """Read all settings, print what they lead to. Contacts nobody."""
+    try:
+        config = load_config()
+        validate_config()
+        tools = ToolAccess().choose(mcp._tool_manager._tools)
+        settings = None if selected == "stdio" else auth.settings_from_env()
+        if settings is not None:
+            transport.bind_addrs_from_env()
+    except ValueError as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo("Settings are valid.")
+    typer.echo(f"Address:    {'stdio' if settings is None else start_page.address()}")
+    typer.echo(f"Listmonk:   {config.url}")
+    can_send = settings is not None and settings.send_digests and config.send_list_set()
+    typer.echo(f"Sending:    {'with the send token' if can_send else 'off'}")
+    typer.echo(f"Tools ({len(tools)}):")
+    for name, tool in sorted(tools.items()):
+        typer.echo(f"  {name} ({'reads' if reads(tool) else 'changes data'})")
+
+
 @cli_app.command()
 def run(
     debug: bool = typer.Option(
@@ -1954,7 +1983,12 @@ def run(
         "--transport",
         "-t",
         help="Transport: stdio (default) or streamable-http",
-    )
+    ),
+    check_config: bool = typer.Option(
+        False,
+        "--check-config",
+        help="Check the settings, list the tools and exit"
+    ),
 ) -> None:
     """
     Start the Listmonk MCP server.
@@ -1990,6 +2024,10 @@ def run(
             err=True,
         )
         raise typer.Exit(2)
+
+    if check_config:
+        _check_config(selected)
+        return
 
     metrics.set_build_info(get_version(), get_revision())
 

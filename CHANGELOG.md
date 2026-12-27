@@ -4,6 +4,15 @@ All notable changes to this fork of listmonk-mcp. Format:
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). 0.5.0 is the first
 public release; its changes are relative to 0.4.1.
 
+## [Unreleased]
+
+### Added
+
+- Campaigns, their progress and their analytics appear as a list and a chart in clients that support MCP Apps. Other clients get the same text as before.
+- `LISTMONK_MCP_READ_ONLY`, `LISTMONK_MCP_TOOLS` and `LISTMONK_MCP_DISABLED_TOOLS` choose which tools the server offers.
+- `--check-config` checks the settings and prints which tools are on, without starting the server.
+- The server's address shows a page with instructions for connecting when opened in a browser.
+
 ## [0.6.0] - 2026-12-25
 
 ### Changed

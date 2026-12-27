@@ -83,6 +83,10 @@ package, not this fork. Use the container image or run it from source.
 you first. "Reaches others" means the call makes Listmonk email someone or publishes
 to the public archive. No tool takes a SQL expression.
 
+Clients that support [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview)
+show campaigns as a list with progress and results, and analytics as a chart. The
+view is a static page without network access; other clients get the same result as text.
+
 ### Sending
 
 The read identity never sends email. A campaign send needs the separate send
@@ -206,7 +210,7 @@ not a credential. The server holds only SHA-256 digests of accepted tokens
 (`LISTMONK_MCP_AUTH_TOKEN_SHA256`, comma-separated for rotation), never a
 plaintext token, and the HTTP transport refuses to start without one. A second,
 separate token (`LISTMONK_MCP_SEND_TOKEN_SHA256`) is the only identity that can
-send a campaign. `/health` is open. stdio is a local process and has no
+send a campaign. `/health` and the start page `/` are open. stdio is a local process and has no
 authentication.
 
 Towards Listmonk the server uses one API user (`LISTMONK_MCP_USERNAME` and its
@@ -222,6 +226,9 @@ API token in `LISTMONK_MCP_PASSWORD`). Nothing is stored by the server.
 | `LISTMONK_MCP_TRANSPORT` | no | `stdio` (image: `streamable-http`) | `stdio` or `streamable-http`. |
 | `LISTMONK_MCP_AUTH_TOKEN_SHA256` | for HTTP | — | Lowercase hex SHA-256 of each accepted token, comma-separated. |
 | `LISTMONK_MCP_ALLOWED_HOSTS` | for HTTP | loopback only | Host names the public listener answers to, comma-separated. |
+| `LISTMONK_MCP_READ_ONLY` | no | `false` | `true` offers only the tools that change nothing. |
+| `LISTMONK_MCP_TOOLS` | no | all | Comma-separated tools to offer; `*` stands for any text, as in `get_*`. |
+| `LISTMONK_MCP_DISABLED_TOOLS` | no | none | Comma-separated tools to switch off, also with `*`. Wins over the two settings above. |
 | `LISTMONK_MCP_BIND_ADDR` | no | `0.0.0.0:3000` | Public listener (`/mcp/`, `/health`). |
 | `LISTMONK_MCP_METRICS_BIND_ADDR` | no | `$POD_IP:9090`, else `127.0.0.1:9090` | Listener for `/metrics`. Never `0.0.0.0` by default. |
 | `LISTMONK_MCP_SEND_TOKEN_SHA256` | no | — | SHA-256 of the separate send token. Must differ from every read token. |
@@ -231,6 +238,15 @@ API token in `LISTMONK_MCP_PASSWORD`). Nothing is stored by the server.
 | `LISTMONK_MCP_MAX_RETRIES` | no | `3` | Retries after a failed connection, and for reads after a timeout. |
 | `LISTMONK_MCP_MAX_UPLOAD_BYTES` | no | `5120000` | Largest media upload. |
 | `POD_IP` | no | — | Set by Kubernetes; used for the metrics default. |
+
+A tool that is switched off is missing from the list and refused when called. A
+name that no tool has stops startup.
+
+To check your settings without starting the server:
+
+```sh
+docker run --rm --env-file .env ghcr.io/take-back-control/listmonk-mcp:latest --check-config
+```
 
 ## Security
 
