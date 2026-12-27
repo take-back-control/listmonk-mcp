@@ -1,6 +1,7 @@
 """Listmonk MCP Server using FastMCP framework."""
 
 import asyncio
+import inspect
 import logging
 import os
 import sys
@@ -218,9 +219,31 @@ def get_revision() -> str:
 mcp = FastMCP("Listmonk MCP Server")
 
 
+def _slim(schema: Any, names: bool = False) -> Any:
+    """``schema`` without what no model needs: every chat pays for the tool list.
+
+    ``names`` marks a level whose keys are argument names, not schema keywords.
+    """
+    if isinstance(schema, list):
+        return [_slim(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    return {
+        key: _slim(value, not names and key in ("properties", "$defs"))
+        for key, value in schema.items()
+        if names or not (key == "title" or (key == "default" and value is None))
+    }
+
+
 def _copy_tools(target: FastMCP) -> None:
     """Copy the offered tools from the module-level decorator server onto ``target``."""
-    target._tool_manager._tools.update(ToolAccess().choose(mcp._tool_manager._tools))
+    for name, tool in ToolAccess().choose(mcp._tool_manager._tools).items():
+        target._tool_manager._tools[name] = tool.model_copy(
+            update={
+                "parameters": _slim(tool.parameters),
+                "description": inspect.cleandoc(tool.description),
+            }
+        )
     views.register(target)
 
 

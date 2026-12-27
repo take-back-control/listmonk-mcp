@@ -13,6 +13,10 @@ public release; its changes are relative to 0.4.1.
 - `--check-config` checks the settings and prints which tools are on, without starting the server.
 - The server's address shows a page with instructions for connecting when opened in a browser.
 
+### Changed
+
+- The tool list is shorter: schemas no longer repeat names and empty defaults.
+
 ## [0.6.0] - 2026-12-25
 
 ### Changed

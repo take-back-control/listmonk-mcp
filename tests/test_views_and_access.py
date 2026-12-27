@@ -155,3 +155,17 @@ def test_every_setting_is_documented() -> None:
     readme = (ROOT / "README.md").read_text()
     missing = sorted(name for name in names if f"| `{name}` |" not in readme)
     assert missing == []
+
+
+def test_the_tool_list_carries_no_titles_and_keeps_arguments() -> None:
+    offered = server.create_http_server()._tool_manager._tools
+    upload = offered["upload_media_file"].parameters
+    assert "title" in upload["properties"]
+    assert "title" not in upload
+    assert upload["properties"]["title"] == {
+        "anyOf": [{"type": "string"}, {"type": "null"}]
+    }
+    for name, tool in offered.items():
+        assert set(tool.parameters["properties"]) == set(
+            ALL[name].parameters["properties"]
+        )
