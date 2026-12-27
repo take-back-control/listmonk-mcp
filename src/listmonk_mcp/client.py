@@ -45,9 +45,10 @@ class RequestValidationError(ListmonkAPIError):
 # interpolated argument to another endpoint: update_setting("../campaigns/316/
 # status") was PUT /api/campaigns/316/status, a campaign send past the gate.
 # Database error text in a Listmonk message (lib/pq errors, SQLSTATE codes).
-# A placeholder that fails for everyone. Other faults of a preview can come
-# from its made-up subscriber, who has none of the attributes of a real one.
-_UNKNOWN_FIELD = re.compile(r"can't evaluate field \w+ in type (?!interface)")
+# A placeholder that fails for everyone: a field that Listmonk's own records
+# lack. Other faults of a preview can come from its made-up subscriber, whose
+# attributes differ from those of a real one.
+_UNKNOWN_FIELD = re.compile(r"can't evaluate field \S+ in type \*?(models|manager)\.")
 _DB_ERROR_TEXT = re.compile(r"\bpq:|SQLSTATE|\bERROR:\s", re.IGNORECASE)
 
 _SAFE_SEGMENT = re.compile(r"^[A-Za-z0-9_.:-]+$")
@@ -981,6 +982,8 @@ class ListmonkClient:
         """Change a campaign's status (draft, scheduled, running, paused, cancelled)."""
         if status == "running":
             return await self.send_campaign(campaign_id)
+        if status == "scheduled":
+            await self._check_placeholders(campaign_id)
         return await self._request(
             "PUT",
             f"/api/campaigns/{campaign_id}/status",

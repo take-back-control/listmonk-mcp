@@ -451,7 +451,7 @@ def _outside(value: Any) -> str:
     """A value anyone can enter through the public sign-up form, on one line
     and without the separator, so that it cannot pass for another row."""
     text = "".join(c if c.isprintable() or c == "\u200d" else " " for c in str(value))
-    return " ".join(text.split()).replace("|", "\\|")
+    return " ".join(text.split()).replace("\\", "\\\\").replace("|", "\\|")
 
 
 async def _subscriber_label(client: ListmonkClient, subscriber_id: int) -> str:
@@ -841,7 +841,7 @@ async def list_bounces(
         total = data.get("total", 0) if isinstance(data, dict) else len(bounces)
 
         if not bounces:
-            return f"No bounces on page {page} (total {total})."
+            return f"No bounces on page {page}." if page > 1 else "No bounces found."
 
         rows = []
         for b in bounces:
@@ -1234,7 +1234,7 @@ async def get_campaigns(
 
         views.give(campaigns=[views.campaign(c) for c in campaigns or []], total=total)
         if not campaigns:
-            return f"No campaigns on page {page} (total {total})."
+            return f"No campaigns on page {page}." if page > 1 else "No campaigns found."
 
         campaign_items = []
         for c in campaigns:
