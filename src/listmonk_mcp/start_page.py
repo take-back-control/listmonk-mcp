@@ -22,7 +22,7 @@ _DARK = (
 # Client and how to add the server there; {} stands for the address.
 _CONNECT = (
     ("Claude (web, desktop, mobile)",
-     "Settings, Connectors, Add custom connector, then paste the address and give the token as the bearer token."),
+     "Settings, Connectors, Add custom connector, then paste the address and give the token as the bearer token. This needs a client that can send one; sign-in with OAuth is not offered."),
     ("Claude Code",
      '<code>claude mcp add --transport http listmonk {} --header "Authorization: Bearer &lt;token&gt;"</code>'),
     ("Others", "Any client that supports MCP over Streamable HTTP and can send a fixed bearer token."),
@@ -32,7 +32,9 @@ _CONNECT = (
 def address(allowed_hosts: str | None = None) -> str:
     """What a client connects to: the first public host name, or this machine."""
     hosts = os.environ.get("LISTMONK_MCP_ALLOWED_HOSTS", "") if allowed_hosts is None else allowed_hosts
-    first = next((h.strip().lower() for h in hosts.split(",") if h.strip()), "")
+    names = [h.strip().lower() for h in hosts.split(",") if h.strip()]
+    inside = (".local", ".svc", ".internal")
+    first = next((h for h in names if not h.split(":")[0].endswith(inside)), "")
     if first:
         return f"https://{first}/mcp/"
     port = (os.environ.get("LISTMONK_MCP_BIND_ADDR") or ":3000").rpartition(":")[2]

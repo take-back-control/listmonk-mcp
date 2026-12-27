@@ -7,16 +7,17 @@ const day = (text, options = { day: "numeric", month: "short", year: "numeric" }
 };
 const minute = (text) => day(text, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
 const words = { draft: "Draft", scheduled: "Scheduled", running: "Sending", paused: "Paused", finished: "Sent", cancelled: "Cancelled" };
+// Only for bounces: one person can open and click many times.
 const share = (n, sent) => (sent > 0 ? ` (${num((n / sent) * 100)} %)` : "");
 function campaign(c, i, only) {
   const open = only || state.open === i, sent = c.sent || 0, goal = c.to_send || 0, busy = c.status === "running" || c.status === "paused";
-  const when = c.status === "scheduled" ? `Goes out ${minute(c.send_at)}` : c.started_at ? `Started ${minute(c.started_at)}` : c.created_at && `Created ${day(c.created_at)}`;
+  const when = c.status === "scheduled" ? minute(c.send_at) && `Goes out ${minute(c.send_at)}` : c.started_at ? `Started ${minute(c.started_at)}` : c.created_at && `Created ${day(c.created_at)}`;
   const facts = [["Subject", c.name && c.subject], ["From", c.from_email], ["Lists", (c.lists || []).join(", ")], ["Tags", (c.tags || []).join(", ")], ["Type", c.type === "optin" && "Opt-in"], ["ID", c.id]].filter(([, v]) => v);
   return h("article", { class: "c", style: only && { border: "0" } }, h(only ? "div" : "button", only ? {} : { "data-key": i, "aria-expanded": String(open), onclick: () => { state.open = open ? null : i; draw(i); } },
       h("span", {}, h("strong", {}, c.name || c.subject || `Campaign ${c.id}`), h("small", {}, [when, busy && c.rate > 0 && `${num(c.rate)} per minute`, !busy && sent > 0 && plural(sent, "recipient")].filter(Boolean).join(" · "))),
       h("span", { class: "st " + (Object.hasOwn(words, c.status) ? c.status : "") }, h("i", {}), words[c.status] || c.status || ""),
       busy && goal > 0 && [h("span", { class: "bar", role: "progressbar", "aria-label": "Sent", "aria-valuemin": 0, "aria-valuemax": goal, "aria-valuenow": sent }, h("b", { style: { width: Math.min(100, (sent / goal) * 100) + "%" } })), h("small", {}, `${num(sent)} of ${num(goal)} sent`)]),
-    open && h("div", { class: "more" }, sent > 0 && c.views != null && h("div", { class: "nums" }, [["Opens", c.views], ["Clicks", c.clicks], ["Bounces", c.bounces]].filter(([, v]) => v != null).map(([k, v]) => h("span", {}, h("b", {}, num(v)), h("small", {}, k + share(v, sent))))),
+    open && h("div", { class: "more" }, sent > 0 && c.views != null && h("div", { class: "nums" }, [["Opens", c.views], ["Clicks", c.clicks], ["Bounces", c.bounces]].filter(([, v]) => v != null).map(([k, v]) => h("span", {}, h("b", {}, num(v)), h("small", {}, k + (k === "Bounces" ? share(v, sent) : ""))))),
       h("dl", {}, facts.map(([k, v]) => [h("dt", {}, k), h("dd", {}, String(v))]))));
 }
 /** Totals per day as columns; days without a value stay empty. */
@@ -37,16 +38,17 @@ function analytics(d) {
   const rows = d.analytics || [], total = rows.reduce((sum, r) => sum + (Number(r.count) || 0), 0), name = { views: "Opens", clicks: "Clicks", bounces: "Bounces", links: "Clicked links" }[d.type] || "";
   const best = Math.max(1, ...rows.map((r) => Number(r.count) || 0));
   return [h("header", { class: "top" }, h("div", {}, h("h1", {}, name), h("span", { class: "muted" }, `${num(total)} in total`))),
-    d.type !== "links" ? columns(rows, name) : rows.length ? rows.slice(0, 50).map((r) => { const url = webLink(r.url); return h("div", { class: "link" }, url && host.canOpenLinks ? h("button", { onclick: () => openLink(url) }, String(r.url)) : h("span", {}, String(r.url)), h("b", {}, num(Number(r.count) || 0)), h("span", { class: "bar" }, h("b", { style: { width: ((Number(r.count) || 0) / best) * 100 + "%" } }))); }) : h("p", { class: "note" }, "No link was clicked in this period.")];
+    d.type !== "links" ? columns(rows, name) : rows.length ? rows.slice(0, 50).map((r) => { const url = webLink(r.url); return h("div", { class: "link" }, url && host.canOpenLinks ? h("button", { onclick: () => openLink(url) }, String(r.url)) : h("span", {}, String(r.url)), h("b", {}, num(Number(r.count) || 0)), h("span", { class: "bar" }, h("b", { style: { width: ((Number(r.count) || 0) / best) * 100 + "%" } }))); }) : h("p", { class: "note" }, "No link was clicked in this period."),
+    d.type === "links" && rows.length > 50 && h("p", { class: "muted" }, `The first 50 of ${num(rows.length)} links.`)];
 }
 function draw(focus) {
   const d = state.data;
   if (!d) return;
-  if (d.analytics) show(...analytics(d).flat());
+  if (d.analytics) show(...analytics(d).flat().filter(Boolean));
   else if (d.campaign) show(campaign(d.campaign, 0, true));
   else if (!d.campaigns?.length) show(h("p", { class: "note" }, d.running ? "No campaign is being sent right now." : "There are no campaigns here."));
   else show(h("header", { class: "top" }, h("div", {}, h("h1", {}, d.running ? "Being sent" : "Campaigns"), h("span", { class: "muted" }, d.total > d.campaigns.length ? `${d.campaigns.length} of ${num(d.total)}` : plural(d.campaigns.length, "campaign")))), ...d.campaigns.map((c, i) => campaign(c, i)));
-  if (focus !== undefined) app.querySelector(`[data-key="${focus}"]`)?.focus();
+  focusOn(focus?.toString());
 }
 let width = 0;
 addEventListener("resize", () => { if (width !== innerWidth) { width = innerWidth; if (state.data?.analytics) draw(); } });

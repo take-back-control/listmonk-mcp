@@ -28,7 +28,7 @@ from starlette.routing import Route
 
 from . import auth, metrics, send_gate, start_page, transport, views
 from .client import ListmonkAPIError, ListmonkClient, create_client
-from .config import Config, load_config, validate_config
+from .config import Config, load_config, validate_config, without_login
 from .exceptions import safe_execute_async
 from .tool_access import ToolAccess, reads
 
@@ -152,7 +152,7 @@ async def lifespan(app: Any) -> Any:
         _config = load_config()
         validate_config()
 
-        logger.info(f"Connecting to Listmonk at {_config.url}")
+        logger.info(f"Connecting to Listmonk at {without_login(_config.url)}")
 
         # Create and connect client
         _client = await create_client(_config)
@@ -379,7 +379,7 @@ async def check_listmonk_health() -> str:
         health_data = await client.health_check()
         config = get_config()
 
-        return f"Listmonk server is healthy at {config.url}. Health data: {health_data}"
+        return f"Listmonk server is healthy at {without_login(config.url)}. Health data: {health_data}"
 
     return await safe_execute_async(_check_health_logic)  # type: ignore[no-any-return]
 
@@ -1039,7 +1039,7 @@ async def get_campaigns(
         campaigns = data.get("results", []) if isinstance(data, dict) else data
         total = data.get("total", 0) if isinstance(data, dict) else len(campaigns)
 
-        views.give(campaigns=[views.campaign(c) for c in campaigns], total=total)
+        views.give(campaigns=[views.campaign(c) for c in campaigns or []], total=total)
         if not campaigns:
             return "No campaigns found."
 
@@ -1956,8 +1956,13 @@ def _check_config(selected: str) -> None:
         raise typer.Exit(1) from None
     typer.echo("Settings are valid.")
     typer.echo(f"Address:    {'stdio' if settings is None else start_page.address()}")
-    typer.echo(f"Listmonk:   {config.url}")
-    can_send = settings is not None and settings.send_digests and config.send_list_set()
+    typer.echo(f"Listmonk:   {without_login(config.url)}")
+    can_send = (
+        settings is not None
+        and settings.send_digests
+        and config.send_list_set()
+        and "send_campaign" in tools
+    )
     typer.echo(f"Sending:    {'with the send token' if can_send else 'off'}")
     typer.echo(f"Tools ({len(tools)}):")
     for name, tool in sorted(tools.items()):

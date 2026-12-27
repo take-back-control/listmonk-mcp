@@ -225,7 +225,7 @@ API token in `LISTMONK_MCP_PASSWORD`). Nothing is stored by the server.
 | `LISTMONK_MCP_PASSWORD` | yes | — | That user's API token (not a login password). |
 | `LISTMONK_MCP_TRANSPORT` | no | `stdio` (image: `streamable-http`) | `stdio` or `streamable-http`. |
 | `LISTMONK_MCP_AUTH_TOKEN_SHA256` | for HTTP | — | Lowercase hex SHA-256 of each accepted token, comma-separated. |
-| `LISTMONK_MCP_ALLOWED_HOSTS` | for HTTP | loopback only | Host names the public listener answers to, comma-separated. |
+| `LISTMONK_MCP_ALLOWED_HOSTS` | for HTTP | loopback only | Host names the public listener answers to, comma-separated. The start page shows the first public one. |
 | `LISTMONK_MCP_READ_ONLY` | no | `false` | `true` offers only the tools that change nothing. |
 | `LISTMONK_MCP_TOOLS` | no | all | Comma-separated tools to offer; `*` stands for any text, as in `get_*`. |
 | `LISTMONK_MCP_DISABLED_TOOLS` | no | none | Comma-separated tools to switch off, also with `*`. Wins over the two settings above. |

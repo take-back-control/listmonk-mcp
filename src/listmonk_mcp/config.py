@@ -1,5 +1,7 @@
 """Configuration management for Listmonk MCP server using pydantic-settings."""
 
+from urllib.parse import urlsplit, urlunsplit
+
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -130,3 +132,7 @@ def validate_config() -> None:
         raise ValueError("Listmonk API token is required (set LISTMONK_MCP_PASSWORD)")
 
 
+def without_login(url: str) -> str:
+    """The address without a user name or password in it, for people and logs."""
+    parts = urlsplit(url)
+    return urlunsplit(parts._replace(netloc=parts.netloc.rpartition("@")[2]))
