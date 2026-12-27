@@ -175,6 +175,16 @@ async def lifespan(app: Any) -> Any:
                 logger.warning(f"Error closing Listmonk client: {e}")
 
 
+def _wrong_arguments(name: str, error: ValidationError) -> str:
+    """What is wrong with each argument, in one line each and without its value."""
+    lines = []
+    for problem in error.errors(include_url=False, include_input=False, include_context=False):
+        field = ".".join(str(part) for part in problem["loc"])
+        text = "is missing" if problem["type"] == "missing" else problem["msg"]
+        lines.append(f"- `{field}` {text[:1].lower()}{text[1:]}")
+    return "\n".join([f"{name} did not run:", *lines])
+
+
 class InstrumentedFastMCP(FastMCP):
     """FastMCP that records a metrics sample per tool call.
 
@@ -195,8 +205,11 @@ class InstrumentedFastMCP(FastMCP):
         views.begin()
         try:
             result = views.finish(await super().call_tool(name, arguments))
-        except Exception:
+        except Exception as error:
             metrics.record_tool_call(label, "error", time.perf_counter() - started)
+            cause = error.__cause__
+            if isinstance(cause, ValidationError) and cause.title == f"{name}Arguments":
+                raise ToolError(_wrong_arguments(name, cause)) from None
             raise
         metrics.record_tool_call(label, "ok", time.perf_counter() - started)
         return result  # type: ignore[no-any-return]

@@ -15,6 +15,7 @@ public release; its changes are relative to 0.4.1.
 
 ### Changed
 
+- Missing or wrong arguments are named in one plain line each, without repeating what was sent.
 - The tool list is shorter: schemas no longer repeat names and empty defaults.
 
 ## [0.6.0] - 2026-12-25

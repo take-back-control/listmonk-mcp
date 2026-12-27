@@ -74,6 +74,23 @@ class TestSwitches:
             assert answer.isError
 
 
+class TestWrongArguments:
+    async def test_each_is_named_in_one_line_without_its_value(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async with create_connected_server_and_client_session(_server(monkeypatch)) as client:
+            answer = await client.call_tool(
+                "add_subscriber", {"email": "a@example.com", "lists": "SECRET"}
+            )
+        assert answer.isError
+        text = answer.content[0].text  # type: ignore[union-attr]
+        assert text == (
+            "add_subscriber did not run:\n"
+            "- `name` is missing\n"
+            "- `lists` input should be a valid list"
+        )
+
+
 class TestView:
     async def test_the_result_carries_the_data_and_the_same_text(
         self, monkeypatch: pytest.MonkeyPatch
