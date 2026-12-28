@@ -498,9 +498,17 @@ async def add_subscriber(
     """
     async def _add_subscriber_logic() -> str:
         client = get_client()
-        result = await client.create_subscriber(
-            email=email, name=name, status=status, attribs=attributes or {}
-        )
+        try:
+            result = await client.create_subscriber(
+                email=email, name=name, status=status, attribs=attributes or {}
+            )
+        except ListmonkAPIError as e:
+            if "already exists" not in str(e):
+                raise
+            raise ToolError(
+                f"{email} is there already and was not changed. get_subscriber_by_email shows "
+                "the ID and lists, manage_subscriber_lists adds it to a list."
+            ) from None
         subscriber_data = result.get("data", {})
         subscriber_id = subscriber_data.get("id", "unknown")
         if lists:
@@ -515,6 +523,7 @@ async def add_subscriber(
             return (
                 f"Successfully added subscriber: {email} (ID: {subscriber_id}), "
                 f"lists {lists} {status_label}; no opt-in email was sent"
+                + ("" if preconfirm else ". A double opt-in list sends nothing until confirmed")
             )
         return f"Successfully added subscriber: {email} (ID: {subscriber_id})"
 
@@ -1428,7 +1437,7 @@ async def schedule_campaign(campaign_id: int, send_at: str, subject: str, ctx: C
 
     Args:
         campaign_id: ID of the campaign to schedule
-        send_at: ISO datetime string for when to send (e.g., '2024-12-25T10:00:00Z')
+        send_at: ISO datetime with a time zone, e.g. 2027-01-05T09:00:00+08:00
         subject: The campaign's exact subject, so the approval names it
     """
     await _gate_campaign_send("schedule", campaign_id, subject, ctx, f"campaign {campaign_id}")
@@ -1644,7 +1653,8 @@ async def get_campaign_analytics(
             analytics_type, campaign_ids, from_date=from_date, to_date=to_date
         )
         views.give(analytics=result.get("data") or [], type=analytics_type)
-        return f"Analytics ({analytics_type}) for campaigns {campaign_ids}: {result.get('data', [])}"
+        rows = result.get("data") or "nothing recorded in this period"
+        return f"Analytics ({analytics_type}) for campaigns {campaign_ids}: {rows}"
 
     return await safe_execute_async(_analytics_logic)  # type: ignore[no-any-return]
 

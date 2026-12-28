@@ -15,7 +15,12 @@ import pytest
 from mcp.server.fastmcp.exceptions import ToolError
 
 from listmonk_mcp import server
-from listmonk_mcp.client import ListmonkAPIError, ListmonkClient
+from listmonk_mcp.client import (
+    ListmonkAPIError,
+    ListmonkClient,
+    RequestValidationError,
+    _send_time,
+)
 from listmonk_mcp.config import Config
 
 ADA = {"id": 7, "email": "ada.okafor@kanjo.sg", "name": "Ada Okafor", "status": "enabled",
@@ -443,3 +448,18 @@ async def test_a_page_past_the_end_says_so(listmonk: Listmonk, monkeypatch: pyte
     assert await _call("get_campaigns", page=2) == "No campaigns on page 2."
     assert await _call("list_bounces", page=2) == "No bounces on page 2."
     assert "7 subscribers (showing 0, page 5)" in await _call("get_list_subscribers_tool", list_id=2, page=5)
+
+
+@pytest.mark.parametrize(("given", "sent"), [
+    ("2027-01-05T09:00+08:00", "2027-01-05T09:00:00+08:00"),
+    ("2027-01-05T01:00:00Z", "2027-01-05T01:00:00Z"),
+    ("2027-01-05T09:00", None),
+    ("2027-01-05", None),
+    ("tomorrow", None),
+])
+def test_a_send_date_needs_a_time_zone(given: str, sent: str | None) -> None:
+    if sent is None:
+        with pytest.raises(RequestValidationError, match="time zone"):
+            _send_time(given)
+    else:
+        assert _send_time(given) == sent

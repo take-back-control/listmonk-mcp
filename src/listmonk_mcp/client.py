@@ -282,6 +282,20 @@ def _is_past(send_at: Any) -> bool:
     return isinstance(send_at, str) and datetime.fromisoformat(send_at) <= datetime.now(UTC)
 
 
+def _send_time(value: str) -> str:
+    """A send date as Listmonk reads it: with seconds and a time zone."""
+    try:
+        at = datetime.fromisoformat(value.strip())
+    except ValueError:
+        at = None
+    if at is None or at.tzinfo is None:
+        raise RequestValidationError(
+            f"send_at {value!r} needs a date, a time and a time zone, such as "
+            "2027-01-05T09:00:00+08:00. Nothing was scheduled."
+        )
+    return at.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
 def _inclusive_end(name: str, value: str) -> str:
     """The end of an analytics period; a plain date covers its whole day."""
     _check_date(name, value)
@@ -962,6 +976,7 @@ class ListmonkClient:
         The saved lists, media and attribs are sent back so that the update
         cannot clear them.
         """
+        send_at = _send_time(send_at)
         async with self._lock("campaign", campaign_id):
             await self._check_placeholders(campaign_id)
             camp = (await self.get_campaign(campaign_id)).get("data") or {}
