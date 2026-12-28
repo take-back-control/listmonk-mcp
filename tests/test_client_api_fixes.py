@@ -163,15 +163,17 @@ def client(stub: StubListmonk) -> Iterator[ListmonkClient]:
 
 class TestRetries:
     @pytest.mark.parametrize(
-        ("method", "error", "attempts"),
+        ("method", "error", "attempts", "reason"),
         [
-            ("POST", httpx.ReadTimeout, 1),
-            ("GET", httpx.ReadTimeout, 2),
-            ("POST", httpx.ConnectError, 2),
+            ("POST", httpx.ReadTimeout, 1, "in time.*check before repeating"),
+            # Waiting the full time again would outlast the caller.
+            ("GET", httpx.ReadTimeout, 1, "in time.$"),
+            ("GET", httpx.ReadError, 2, "broke off.$"),
+            ("POST", httpx.ConnectError, 2, "cannot be reached"),
         ],
     )
     async def test_a_write_that_was_sent_is_not_repeated(
-        self, method: str, error: type[httpx.RequestError], attempts: int
+        self, method: str, error: type[httpx.RequestError], attempts: int, reason: str
     ) -> None:
         sent: list[httpx.Request] = []
 
@@ -183,11 +185,29 @@ class TestRetries:
             Config(url="http://x.test", username="u", password="p", max_retries=1)
         )
         client._client = httpx.AsyncClient(transport=httpx.MockTransport(fail))
-        with pytest.raises(ListmonkAPIError, match=error.__name__) as caught:
+        with pytest.raises(ListmonkAPIError, match=reason):
             await client._request(method, "/api/campaigns")
 
         assert len(sent) == attempts
-        assert ("check before repeating" in str(caught.value)) == (attempts == 1)
+
+    @pytest.mark.parametrize(
+        ("status", "body", "reason"),
+        [
+            (200, "<html>Back soon</html>", "web page instead of data"),
+            (413, "<html>nginx</html>", "too large"),
+            (429, "", "in a minute"),
+            (503, "<html>nginx</html>", "not available right now"),
+            (504, "", "check before repeating"),
+        ],
+    )
+    async def test_a_failure_says_why(self, status: int, body: str, reason: str) -> None:
+        client = ListmonkClient(Config(url="http://x.test", username="u", password="p"))
+        client._client = httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _: httpx.Response(status, text=body))
+        )
+        with pytest.raises(ListmonkAPIError, match=reason) as caught:
+            await client._request("POST", "/api/campaigns")
+        assert "nginx" not in str(caught.value)
 
 
 async def test_listings_are_not_cut_off_at_the_first_page() -> None:

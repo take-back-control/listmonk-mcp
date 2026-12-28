@@ -29,6 +29,29 @@ class ListmonkAPIError(Exception):
     """Base exception for Listmonk API errors."""
 
 
+_MAYBE_DONE = "Listmonk may have applied the change; check before repeating it."
+
+
+def _no_answer(error: httpx.RequestError, changes: bool) -> str:
+    """Why Listmonk gave no answer, without its address."""
+    if isinstance(error, httpx.ConnectError | httpx.ConnectTimeout):
+        return "Listmonk cannot be reached. Try again in a few minutes."
+    slow = isinstance(error, httpx.TimeoutException)
+    reason = "Listmonk did not answer in time." if slow else "The connection to Listmonk broke off."
+    return f"{reason} {_MAYBE_DONE}" if changes else reason
+
+
+def _status_text(status: int) -> str:
+    """What a status without a usable message means, and what to do next."""
+    if status == 413:
+        return "This is too large for Listmonk or the proxy before it (HTTP 413)."
+    if status == 429:
+        return "Listmonk gets too many requests (HTTP 429). Try again in a minute."
+    if status in (502, 503, 504):
+        return f"Listmonk is not available right now (HTTP {status}). Try again in a few minutes."
+    return f"Listmonk returned HTTP {status}"
+
+
 class ListmonkServerError(ListmonkAPIError):
     """A failure inside Listmonk, whose detail is withheld."""
 
@@ -386,27 +409,30 @@ class ListmonkClient:
                 data=form_data,
             )
 
-            return await self._handle_response(response)
+            return await self._handle_response(response, page=endpoint.endswith("/preview"))
 
         except httpx.RequestError as e:
             # Listmonk may have acted on a write whose reply never came, so a
             # write is repeated only when the connection was never made.
             unsent = isinstance(e, httpx.ConnectError | httpx.ConnectTimeout)
-            if (method == "GET" or unsent) and retry_count < self.config.max_retries:
+            slow = isinstance(e, httpx.TimeoutException)
+            if (method == "GET" or unsent) and not slow and retry_count < self.config.max_retries:
                 await asyncio.sleep(2 ** retry_count)  # Exponential backoff
                 return await self._request(method, endpoint, params, json_data, form_data, retry_count + 1)
 
-            message = f"Request failed: {e!r}"
-            if method != "GET" and not unsent:
-                message += ". Listmonk may have applied the change; check before repeating it."
-            raise ListmonkAPIError(message) from e
+            raise ListmonkAPIError(_no_answer(e, changes=method != "GET")) from e
 
-    async def _handle_response(self, response: Response) -> dict[str, Any]:
-        """Handle HTTP response and extract data."""
+    async def _handle_response(self, response: Response, page: bool = False) -> dict[str, Any]:
+        """The data of a response. ``page``: a web page is the expected answer."""
         try:
             response_data = response.json()
         except Exception:
             response_data = {"text": response.text}
+            if response.is_success and response.text.strip() and not page:
+                raise ListmonkAPIError(
+                    "Listmonk's address answered with a web page instead of data. It may be in "
+                    "maintenance, or LISTMONK_MCP_URL is not its address."
+                ) from None
 
         if response.is_success:
             return response_data  # type: ignore[no-any-return]
@@ -417,11 +443,13 @@ class ListmonkClient:
         # must not see. Neither the message nor the body is kept or logged.
         status = response.status_code
         raw = response_data.get("message") if isinstance(response_data, dict) else None
-        error_message = raw if isinstance(raw, str) and raw else f"HTTP {status}"
+        error_message = raw if isinstance(raw, str) and raw else _status_text(status)
         if status >= 500 or _DB_ERROR_TEXT.search(error_message):
             ref = uuid.uuid4().hex[:12]
             logger.warning("Listmonk returned HTTP %d; detail withheld (ref %s)", status, ref)
-            raise ListmonkServerError(f"Listmonk returned HTTP {status} (ref {ref})")
+            lost = status in (502, 504) and response.request.method != "GET"
+            text = _status_text(status) + (f" {_MAYBE_DONE}" if lost else "")
+            raise ListmonkServerError(f"{text} (ref {ref})")
         raise ListmonkAPIError(error_message)
 
     # Health and Authentication
@@ -1291,10 +1319,7 @@ class ListmonkClient:
             response = await self._get_client().post(url, files=files, data=data)
             return await self._handle_response(response)
         except httpx.RequestError as e:
-            message = f"Media upload failed: {e!r}"
-            if not isinstance(e, httpx.ConnectError | httpx.ConnectTimeout):
-                message += ". Listmonk may have applied the change; check before repeating it."
-            raise ListmonkAPIError(message) from e
+            raise ListmonkAPIError(f"Media upload failed: {_no_answer(e, changes=True)}") from e
 
     async def delete_media(self, media_id: int) -> dict[str, Any]:
         """Delete a media file.

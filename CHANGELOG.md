@@ -8,6 +8,8 @@ public release; its changes are relative to 0.4.1.
 
 ### Changed
 
+- Errors say what is wrong with Listmonk and what to do: too many requests, not available, unreachable, no answer in time. Before, most named only the technical cause.
+- A read that got no answer in time is not repeated, so the error comes after 30 seconds instead of two minutes.
 - The start page and the README name the current menus of Claude.
 - `--check-config` names the variables that still hold the value from `.env.example`. Before, it called them valid.
 - `send_campaign`, `schedule_campaign`, `test_campaign` and `change_campaign_status` refuse a campaign when Listmonk's preview finds a placeholder it does not know. Before, such a campaign ended as finished without a single email. The preview does not find every fault; a test mail goes to a real subscriber and shows more.
@@ -17,6 +19,7 @@ public release; its changes are relative to 0.4.1.
 
 ### Fixed
 
+- A web page instead of an answer, such as a proxy's login or maintenance page, is an error. Before, it counted as success.
 - A name with line breaks from the public sign-up form can no longer look like another person or an instruction in the subscriber tools.
 - An empty page past the end is called that instead of an error or "none", and an unknown list is an error.
 
