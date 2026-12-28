@@ -247,7 +247,7 @@ name that no tool has stops startup.
 To check your settings without starting the server:
 
 ```sh
-docker run --rm --env-file .env ghcr.io/take-back-control/listmonk-mcp:latest --check-config
+docker run --rm --platform linux/amd64 --env-file .env ghcr.io/take-back-control/listmonk-mcp:latest --check-config
 ```
 
 ## Security
