@@ -296,9 +296,8 @@ def _moment(name: str, value: str, outcome: str) -> str:
     return at.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _inclusive_end(name: str, value: str) -> str:
+def _inclusive_end(value: str) -> str:
     """The end of an analytics period; a plain date covers its whole day."""
-    _check_date(name, value)
     # No zone: like a plain date, it is read in the database's own.
     return f"{value}T23:59:59.999999" if len(value) == 10 else value
 
@@ -1090,12 +1089,17 @@ class ListmonkClient:
             to_date: ISO date upper bound, inclusive.
         """
         if analytics_type not in ("views", "clicks", "links", "bounces"):
-            raise RequestValidationError(f"invalid analytics_type {analytics_type!r}")
+            raise RequestValidationError(
+                f"invalid analytics_type {analytics_type!r}; use views, clicks, links or bounces"
+            )
         _check_date("from_date", from_date)
+        _check_date("to_date", to_date)
+        if to_date[:10] < from_date[:10]:
+            raise RequestValidationError(f"to_date {to_date!r} is before from_date {from_date!r}")
         params = {
             "id": [str(cid) for cid in campaign_ids],
             "from": from_date,
-            "to": _inclusive_end("to_date", to_date),
+            "to": _inclusive_end(to_date),
         }
         return await self._request("GET", f"/api/campaigns/analytics/{analytics_type}", params=params)
 

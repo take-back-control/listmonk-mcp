@@ -25,7 +25,7 @@ public release; its changes are relative to 0.4.1.
 - An empty page past the end is called that instead of an error or "none", and an unknown list is an error.
 - Two changes of the same list or template at the same time are both kept.
 - `schedule_campaign` accepts a time without seconds and asks for a missing time zone. Before, the error was a parser message.
-- `get_campaign_analytics` says when nothing was recorded. Before, it printed `[]`.
+- `get_campaign_analytics` says when nothing was recorded and refuses a period that ends before it starts. Before, it printed `[]`.
 - The cleanup tools name the types they take and ask for a missing time zone, and deleting an unknown media file says so. Before, the answers were "Invalid data" and an HTTP 500.
 - `get_settings` prints JSON, so that a value can be passed to `update_setting` as shown.
 - `add_subscriber` for an address that is there already names the tools that add it to a list.

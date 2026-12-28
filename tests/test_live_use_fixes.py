@@ -312,6 +312,11 @@ class TestAnalyticsDates:
                     from_date="2026-10-14", to_date=to_date)
         assert (listmonk.queries[0]["from"], listmonk.queries[0]["to"]) == ("2026-10-14", sent)
 
+    async def test_a_period_that_ends_before_it_starts_is_refused(self, listmonk: Listmonk) -> None:
+        error = await _refused(listmonk, "get_campaign_analytics", analytics_type="views",
+                               campaign_ids=[9], from_date="2026-12-28", to_date="2026-12-01")
+        assert "is before from_date" in error and listmonk.queries == []
+
     @pytest.mark.parametrize("field", ["from_date", "to_date"])
     @pytest.mark.parametrize("date", ["13.10.2026", "2026-13-01", "20261014", "2026-10-13T00"])
     async def test_another_format_is_refused(self, listmonk: Listmonk, field: str, date: str) -> None:
