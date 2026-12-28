@@ -338,8 +338,9 @@ class ListmonkClient:
         self.config = config
         self.base_url = config.url.rstrip('/')
         self._client: AsyncClient | None = None
-        # One lock per campaign being changed; an entry goes when its last user does.
-        self._campaign_locks: weakref.WeakValueDictionary[int, asyncio.Lock] = (
+        # One lock per campaign, list or template being changed; an entry goes when
+        # its last user does.
+        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
         self._settings_lock = asyncio.Lock()
@@ -731,19 +732,20 @@ class ListmonkClient:
                 "Listmonk ignores an empty description, so it cannot be cleared here. "
                 "Nothing was changed."
             )
-        current = (await self.get_list(list_id)).get("data") or {}
-        data: dict[str, Any] = {
-            "name": current.get("name") if name is None else name,
-            "tags": current.get("tags") or [] if tags is None else tags,
-        }
-        if type is not None:
-            data["type"] = type
-        if optin is not None:
-            data["optin"] = optin
-        if description is not None:
-            data["description"] = description
+        async with self._lock("list", list_id):
+            current = (await self.get_list(list_id)).get("data") or {}
+            data: dict[str, Any] = {
+                "name": current.get("name") if name is None else name,
+                "tags": current.get("tags") or [] if tags is None else tags,
+            }
+            if type is not None:
+                data["type"] = type
+            if optin is not None:
+                data["optin"] = optin
+            if description is not None:
+                data["description"] = description
 
-        return await self._request("PUT", f"/api/lists/{list_id}", json_data=data)
+            return await self._request("PUT", f"/api/lists/{list_id}", json_data=data)
 
     async def delete_list(self, list_id: int) -> dict[str, Any]:
         """Delete a mailing list."""
@@ -859,7 +861,7 @@ class ListmonkClient:
         none, are sent back so that the PUT cannot clear them. A scheduled campaign is
         refused: its send was approved with the content and lists it has.
         """
-        async with self._campaign_lock(campaign_id):
+        async with self._lock("campaign", campaign_id):
             camp = (await self.get_campaign(campaign_id)).get("data") or {}
             if camp.get("status") == "scheduled":
                 raise RequestValidationError(
@@ -892,9 +894,9 @@ class ListmonkClient:
 
             return await self._request("PUT", f"/api/campaigns/{campaign_id}", json_data=data)
 
-    def _campaign_lock(self, campaign_id: int) -> asyncio.Lock:
-        """The lock to hold from reading a campaign to writing it back."""
-        return self._campaign_locks.setdefault(campaign_id, asyncio.Lock())
+    def _lock(self, kind: str, item_id: int) -> asyncio.Lock:
+        """The lock to hold from reading something to writing it back."""
+        return self._locks.setdefault(f"{kind} {item_id}", asyncio.Lock())
 
     @staticmethod
     def _saved_campaign_fields(camp: dict[str, Any]) -> dict[str, Any]:
@@ -924,7 +926,7 @@ class ListmonkClient:
         ``send_at``, although its reply says ``running``. So a saved date is
         cleared first and the stored status is read back.
         """
-        async with self._campaign_lock(campaign_id):
+        async with self._lock("campaign", campaign_id):
             await self._check_placeholders(campaign_id)
             camp = (await self.get_campaign(campaign_id)).get("data") or {}
             if camp.get("send_at"):
@@ -960,7 +962,7 @@ class ListmonkClient:
         The saved lists, media and attribs are sent back so that the update
         cannot clear them.
         """
-        async with self._campaign_lock(campaign_id):
+        async with self._lock("campaign", campaign_id):
             await self._check_placeholders(campaign_id)
             camp = (await self.get_campaign(campaign_id)).get("data") or {}
             update = {**self._saved_campaign_fields(camp), "send_at": send_at}
@@ -1016,7 +1018,7 @@ class ListmonkClient:
         if status == "running":
             return await self.send_campaign(campaign_id)
         if status == "scheduled":
-            async with self._campaign_lock(campaign_id):
+            async with self._lock("campaign", campaign_id):
                 await self._check_placeholders(campaign_id)
                 return await self._set_campaign_status(campaign_id, status)
         return await self._set_campaign_status(campaign_id, status)
@@ -1120,20 +1122,21 @@ class ListmonkClient:
         Fetches the current template first and merges changes, as Listmonk
         requires all fields in PUT requests.
         """
-        # Fetch current template to get all existing values
-        current = await self.get_template(template_id)
-        template_data = current.get("data", {})
+        async with self._lock("template", template_id):
+            # Fetch current template to get all existing values
+            current = await self.get_template(template_id)
+            template_data = current.get("data", {})
 
-        # Build update data with current values as defaults
-        # IMPORTANT: type must be included, otherwise Listmonk validates as transactional template
-        data: dict[str, Any] = {
-            "name": name if name is not None else template_data.get("name", ""),
-            "type": template_data.get("type", "campaign"),
-            "body": body if body is not None else template_data.get("body", ""),
-            "subject": subject if subject is not None else template_data.get("subject", ""),
-        }
+            # Build update data with current values as defaults
+            # IMPORTANT: type must be included, otherwise Listmonk validates as transactional template
+            data: dict[str, Any] = {
+                "name": name if name is not None else template_data.get("name", ""),
+                "type": template_data.get("type", "campaign"),
+                "body": body if body is not None else template_data.get("body", ""),
+                "subject": subject if subject is not None else template_data.get("subject", ""),
+            }
 
-        return await self._request("PUT", f"/api/templates/{template_id}", json_data=data)
+            return await self._request("PUT", f"/api/templates/{template_id}", json_data=data)
 
     async def delete_template(self, template_id: int) -> dict[str, Any]:
         """Delete a template."""

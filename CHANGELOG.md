@@ -23,6 +23,7 @@ public release; its changes are relative to 0.4.1.
 - A web page instead of an answer, such as a proxy's login or maintenance page, is an error. Before, it counted as success.
 - A name with line breaks from the public sign-up form can no longer look like another person or an instruction in the subscriber tools.
 - An empty page past the end is called that instead of an error or "none", and an unknown list is an error.
+- Two changes of the same list or template at the same time are both kept.
 
 ## [0.8.0] - 2026-12-28
 

@@ -372,6 +372,32 @@ async def test_parallel_body_edits_are_all_kept(fake: FakeListmonk) -> None:
     assert fake.campaign["body"] == "111 222 333"
 
 
+@pytest.mark.parametrize("kind", ["list", "template"])
+async def test_parallel_changes_of_one_item_are_all_kept(
+    real_client: ListmonkClient, httpx_mock: HTTPXMock, kind: str
+) -> None:
+    saved: dict[str, Any] = {"id": 3, "name": "old", "tags": ["a"], "type": "campaign", "body": "b"}
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        if request.method == "PUT":
+            await asyncio.sleep(0.01)
+            saved.update(json.loads(request.content))
+        return httpx.Response(200, json={"data": dict(saved)})
+
+    httpx_mock.add_callback(answer, is_reusable=True)
+    if kind == "list":
+        changes = (real_client.update_list(3, name="new"), real_client.update_list(3, tags=["b"]))
+        wanted = {"name": "new", "tags": ["b"]}
+    else:
+        changes = (
+            real_client.update_template(3, name="new"),
+            real_client.update_template(3, body="c"),
+        )
+        wanted = {"name": "new", "body": "c"}
+    await asyncio.gather(*changes)
+    assert {key: saved[key] for key in wanted} == wanted
+
+
 async def test_a_search_text_that_is_not_found_is_an_error(fake: FakeListmonk) -> None:
     with pytest.raises(ToolError, match="not found"):
         await server.mcp.call_tool("replace_in_campaign_body",
