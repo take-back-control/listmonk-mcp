@@ -423,6 +423,8 @@ async def test_gc_sends_the_date_under_listmonks_name(
 @pytest.mark.parametrize(("tool", "args"), [
     ("gc_campaign_analytics", {"analytics_type": "links", "before": "2020-01-01T00:00:00Z"}),
     ("gc_subscribers", {"gc_type": "unconfirmed"}),
+    ("gc_unconfirmed_subscriptions", {"before": "yesterday"}),
+    ("gc_campaign_analytics", {"analytics_type": "all", "before": "2026-01-01"}),
     ("update_setting", {"key": "app.site_name", "value": "••••••••"}),
     ("update_setting", {"key": "maintenance.db", "value": {"vacuum": True, "password": "••••"}}),
     ("update_setting", {"key": "app.notify_emails", "value": ["••••"]}),
@@ -434,6 +436,16 @@ async def test_what_listmonk_cannot_do_or_would_corrupt_is_refused_unsent(
     with pytest.raises(ToolError, match="invalid|masked secret|cannot be cleared"):
         await server.mcp.call_tool(tool, args)
     assert httpx_mock.get_requests() == []
+
+
+@pytest.mark.parametrize(("stored", "says"), [([], "no media file 5"), ([{"id": 5}], "HTTP 500")])
+async def test_deleting_an_unknown_file_says_so(
+    real_client: ListmonkClient, httpx_mock: HTTPXMock, stored: list[Any], says: str
+) -> None:
+    httpx_mock.add_response(method="DELETE", status_code=500, json={"message": "x"})
+    httpx_mock.add_response(method="GET", json={"data": {"results": stored, "total": len(stored)}})
+    with pytest.raises(ToolError, match=says):
+        await server.mcp.call_tool("delete_media_file", {"media_id": 5})
 
 
 async def test_a_tx_template_carries_its_subject(

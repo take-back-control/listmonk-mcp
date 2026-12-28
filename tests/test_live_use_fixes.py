@@ -19,7 +19,7 @@ from listmonk_mcp.client import (
     ListmonkAPIError,
     ListmonkClient,
     RequestValidationError,
-    _send_time,
+    _moment,
 )
 from listmonk_mcp.config import Config
 
@@ -460,6 +460,6 @@ async def test_a_page_past_the_end_says_so(listmonk: Listmonk, monkeypatch: pyte
 def test_a_send_date_needs_a_time_zone(given: str, sent: str | None) -> None:
     if sent is None:
         with pytest.raises(RequestValidationError, match="time zone"):
-            _send_time(given)
+            _moment("send_at", given, "")
     else:
-        assert _send_time(given) == sent
+        assert _moment("send_at", given, "") == sent

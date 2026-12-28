@@ -2,6 +2,7 @@
 
 import asyncio
 import inspect
+import json
 import logging
 import os
 import sys
@@ -1849,7 +1850,7 @@ async def get_settings() -> str:
     async def _get_settings_logic() -> str:
         client = get_client()
         result = await client.get_settings()
-        return f"Settings:\n{result.get('data', {})}"
+        return f"Settings:\n{json.dumps(result.get('data', {}), ensure_ascii=False)}"
 
     return await safe_execute_async(_get_settings_logic)  # type: ignore[no-any-return]
 

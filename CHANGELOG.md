@@ -26,6 +26,8 @@ public release; its changes are relative to 0.4.1.
 - Two changes of the same list or template at the same time are both kept.
 - `schedule_campaign` accepts a time without seconds and asks for a missing time zone. Before, the error was a parser message.
 - `get_campaign_analytics` says when nothing was recorded. Before, it printed `[]`.
+- The cleanup tools name the types they take and ask for a missing time zone, and deleting an unknown media file says so. Before, the answers were "Invalid data" and an HTTP 500.
+- `get_settings` prints JSON, so that a value can be passed to `update_setting` as shown.
 - `add_subscriber` for an address that is there already names the tools that add it to a list.
 
 ## [0.8.0] - 2026-12-28

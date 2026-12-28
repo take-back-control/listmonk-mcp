@@ -282,16 +282,16 @@ def _is_past(send_at: Any) -> bool:
     return isinstance(send_at, str) and datetime.fromisoformat(send_at) <= datetime.now(UTC)
 
 
-def _send_time(value: str) -> str:
-    """A send date as Listmonk reads it: with seconds and a time zone."""
+def _moment(name: str, value: str, outcome: str) -> str:
+    """A moment as Listmonk reads it: with seconds and a time zone."""
     try:
         at = datetime.fromisoformat(value.strip())
     except ValueError:
         at = None
     if at is None or at.tzinfo is None:
         raise RequestValidationError(
-            f"send_at {value!r} needs a date, a time and a time zone, such as "
-            "2027-01-05T09:00:00+08:00. Nothing was scheduled."
+            f"invalid {name} {value!r}: it needs a date, a time and a time zone, such as "
+            f"2027-01-05T09:00:00+08:00. {outcome}"
         )
     return at.isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -976,7 +976,7 @@ class ListmonkClient:
         The saved lists, media and attribs are sent back so that the update
         cannot clear them.
         """
-        send_at = _send_time(send_at)
+        send_at = _moment("send_at", send_at, "Nothing was scheduled.")
         async with self._lock("campaign", campaign_id):
             await self._check_placeholders(campaign_id)
             camp = (await self.get_campaign(campaign_id)).get("data") or {}
@@ -1251,13 +1251,19 @@ class ListmonkClient:
             gc_type: One of "blocklisted", "orphan".
         """
         if gc_type not in ("blocklisted", "orphan"):
-            raise RequestValidationError(f"invalid gc_type {gc_type!r}")
+            raise RequestValidationError(
+                f"invalid gc_type {gc_type!r}; use blocklisted or orphan. Nothing was deleted."
+            )
         return await self._request("DELETE", f"/api/maintenance/subscribers/{gc_type}")
 
     async def gc_campaign_analytics(self, analytics_type: str, before: str) -> dict[str, Any]:
         """Delete campaign analytics ("views", "clicks", "all") older than the given ISO timestamp."""
         if analytics_type not in ("views", "clicks", "all"):
-            raise RequestValidationError(f"invalid analytics_type {analytics_type!r}")
+            raise RequestValidationError(
+                f"invalid analytics_type {analytics_type!r}; use views, clicks or all. "
+                "Nothing was deleted."
+            )
+        before = _moment("before", before, "Nothing was deleted.")
         return await self._request(
             "DELETE",
             f"/api/maintenance/analytics/{analytics_type}",
@@ -1266,6 +1272,7 @@ class ListmonkClient:
 
     async def gc_unconfirmed_subscriptions(self, before: str) -> dict[str, Any]:
         """Delete unconfirmed double-opt-in subscriptions older than the given ISO timestamp."""
+        before = _moment("before", before, "Nothing was deleted.")
         return await self._request(
             "DELETE",
             "/api/maintenance/subscriptions/unconfirmed",
@@ -1347,7 +1354,15 @@ class ListmonkClient:
         Args:
             media_id: ID of the media file to delete
         """
-        return await self._request("DELETE", f"/api/media/{media_id}")
+        try:
+            return await self._request("DELETE", f"/api/media/{media_id}")
+        except ListmonkAPIError as e:
+            # Listmonk answers an unknown id with a server error.
+            if "HTTP 500" not in str(e) or any(
+                m["id"] == media_id for m in await self.get_media()
+            ):
+                raise
+            raise ListmonkAPIError(f"There is no media file {media_id}; see get_media_list.") from None
 
 
 async def create_client(config: Config) -> ListmonkClient:
