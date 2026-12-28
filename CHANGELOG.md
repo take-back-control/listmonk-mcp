@@ -25,6 +25,7 @@ public release; its changes are relative to 0.4.1.
 - An empty page past the end is called that instead of an error or "none", and an unknown list is an error.
 - Two changes of the same list or template at the same time are both kept.
 - `schedule_campaign` accepts a time without seconds and asks for a missing time zone. Before, the error was a parser message.
+- `get_campaign_analytics` says when nothing was recorded. Before, it printed `[]`.
 - `add_subscriber` for an address that is there already names the tools that add it to a list.
 
 ## [0.8.0] - 2026-12-28
