@@ -168,6 +168,7 @@ class TestRetries:
             ("POST", httpx.ReadTimeout, 1, "in time.*check before repeating"),
             # Waiting the full time again would outlast the caller.
             ("GET", httpx.ReadTimeout, 1, "in time.$"),
+            ("POST", httpx.PoolTimeout, 1, "in time.$"),
             ("GET", httpx.ReadError, 2, "broke off.$"),
             ("POST", httpx.ConnectError, 2, "cannot be reached"),
         ],

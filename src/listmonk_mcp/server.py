@@ -510,7 +510,7 @@ async def add_subscriber(
             except (ListmonkAPIError, ValueError) as e:
                 raise ToolError(
                     f"Created subscriber {email} (ID: {subscriber_id}) but adding lists "
-                    f"{lists} failed: {e}. The subscriber exists with no lists."
+                    f"{lists} failed: {e}. The subscriber exists; check its lists."
                 ) from None
             return (
                 f"Successfully added subscriber: {email} (ID: {subscriber_id}), "

@@ -38,7 +38,9 @@ def _no_answer(error: httpx.RequestError, changes: bool) -> str:
         return "Listmonk cannot be reached. Try again in a few minutes."
     slow = isinstance(error, httpx.TimeoutException)
     reason = "Listmonk did not answer in time." if slow else "The connection to Listmonk broke off."
-    return f"{reason} {_MAYBE_DONE}" if changes else reason
+    # A request that waited for a free connection was never sent.
+    sent = not isinstance(error, httpx.PoolTimeout)
+    return f"{reason} {_MAYBE_DONE}" if changes and sent else reason
 
 
 def _status_text(status: int) -> str:
