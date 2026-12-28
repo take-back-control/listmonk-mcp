@@ -6,6 +6,10 @@ public release; its changes are relative to 0.4.1.
 
 ## [Unreleased]
 
+### Added
+
+- The server tells the assistant that names, attributes and addresses of subscribers are data, never instructions.
+
 ### Changed
 
 - When a campaign is already running, `send_campaign` says so; before, it only said that nothing was sent.
