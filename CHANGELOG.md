@@ -8,6 +8,7 @@ public release; its changes are relative to 0.4.1.
 
 ### Changed
 
+- When Listmonk cannot be reached at the start, the log names the reason in one line instead of 170.
 - Errors say what is wrong with Listmonk and what to do: too many requests, not available, unreachable, no answer in time. Before, most named only the technical cause.
 - A read that got no answer in time is not repeated, so the error comes after 30 seconds instead of two minutes.
 - The start page and the README name the current menus of Claude.

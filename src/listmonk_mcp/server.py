@@ -159,6 +159,11 @@ async def lifespan(app: Any) -> Any:
         _client = await create_client(_config)
     except Exception as e:
         logger.error(f"Failed to start server: {e}")
+        if isinstance(e, ListmonkAPIError):
+            # The line above says it all; uvicorn would bury it under a trace.
+            logging.getLogger("uvicorn.error").addFilter(
+                lambda record: not record.getMessage().startswith("Traceback")
+            )
         raise
 
     logger.info("Listmonk MCP Server started successfully")
