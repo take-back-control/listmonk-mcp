@@ -177,7 +177,7 @@ missing permission.
 
 | Client | How |
 |---|---|
-| Claude (web, desktop, mobile) | Settings → Connectors → Add custom connector → `https://<your-host>/mcp/` (needs a client that can send the bearer token) |
+| Claude (web, desktop, mobile) | Customize → Connectors → Add → Add custom connector → `https://<your-host>/mcp/`, sign-in method "API key" with the token from above, sent as `Authorization: Bearer`. On a Team or Enterprise plan everyone who uses the connector shares the one key you enter |
 | Claude Code | `claude mcp add --transport http listmonk https://<your-host>/mcp/ --header "Authorization: Bearer <token>"` |
 | Local stdio clients | The JSON block below |
 | Other | Any client that speaks MCP Streamable HTTP and can send a bearer token |

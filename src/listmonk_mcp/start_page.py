@@ -22,7 +22,7 @@ _DARK = (
 # Client and how to add the server there; {} stands for the address.
 _CONNECT = (
     ("Claude (web, desktop, mobile)",
-     "Settings, Connectors, Add custom connector, then paste the address and give the token as the bearer token. This needs a client that can send one; sign-in with OAuth is not offered."),
+     "Customize, Connectors, Add, Add custom connector, then paste the address. As the sign-in method choose API key, enter the token and send it as Authorization: Bearer."),
     ("Claude Code",
      '<code>claude mcp add --transport http listmonk {} --header "Authorization: Bearer &lt;token&gt;"</code>'),
     ("Others", "Any client that supports MCP over Streamable HTTP and can send a fixed bearer token."),
