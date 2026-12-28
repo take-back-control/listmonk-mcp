@@ -196,6 +196,15 @@ class TestCheckConfig:
         assert "changes data" not in result.output
         assert "SENTINEL" not in result.output
 
+    def test_example_values_are_named(self) -> None:
+        lines = (ROOT / ".env.example").read_text().splitlines()
+        env = dict(line.split("=", 1) for line in lines if line and not line.startswith("#"))
+        result = CliRunner().invoke(server.cli_app, ["--check-config"], env=env)
+        assert result.exit_code == 1
+        for name in ("URL", "USERNAME", "PASSWORD"):
+            assert f"LISTMONK_MCP_{name}" in result.output
+        assert "your-api-token" not in result.output
+
     def test_http_needs_a_token(self) -> None:
         args = ["--check-config", "--transport", "streamable-http"]
         result = CliRunner().invoke(server.cli_app, args, env=self.ENV)

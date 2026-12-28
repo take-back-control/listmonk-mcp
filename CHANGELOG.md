@@ -8,6 +8,7 @@ public release; its changes are relative to 0.4.1.
 
 ### Changed
 
+- `--check-config` names the variables that still hold the value from `.env.example`. Before, it called them valid.
 - `send_campaign`, `schedule_campaign`, `test_campaign` and `change_campaign_status` refuse a campaign when Listmonk's preview finds a placeholder it does not know. Before, such a campaign ended as finished without a single email. The preview does not find every fault; a test mail goes to a real subscriber and shows more.
 - `delete_template` is refused while a scheduled, running or paused campaign uses the template, and names the drafts that change.
 - `get_mailing_lists` shows how many people are confirmed, unconfirmed and unsubscribed.

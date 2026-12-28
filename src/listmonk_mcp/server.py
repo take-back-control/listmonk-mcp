@@ -2184,6 +2184,14 @@ def _check_config(selected: str) -> None:
         settings = None if selected == "stdio" else auth.settings_from_env()
         if settings is not None:
             transport.bind_addrs_from_env()
+        # The values in .env.example.
+        examples = {
+            "LISTMONK_MCP_URL": config.url.rstrip("/") == "https://listmonk.example.org",
+            "LISTMONK_MCP_USERNAME": config.username == "your-api-username",
+            "LISTMONK_MCP_PASSWORD": config.password == "your-api-token",
+        }
+        if unchanged := [name for name, same in examples.items() if same]:
+            raise ValueError(f"still set to the example value: {', '.join(unchanged)}")
     except ValueError as e:
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(1) from None
