@@ -179,7 +179,7 @@ class TestEverythingElseRefused:
     def test_not_startable(self, http: TestClient, send_client: SendClient, status: str) -> None:
         send_client.campaign["status"] = status
         is_error, text = _tool(http, SEND_TOKEN, *SEND)
-        assert is_error and "state" in text and send_client.sent == []
+        assert is_error and f"already {status}" in text and send_client.sent == []
 
     @pytest.mark.parametrize(("name", "args"), CAMPAIGN_PATHS, ids=IDS)
     def test_a_scheduled_campaign_goes_back_to_draft_first(

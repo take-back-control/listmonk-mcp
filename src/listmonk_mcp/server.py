@@ -567,7 +567,8 @@ async def update_subscriber(
         if blocklist:
             await _subscriber_label(client, subscriber_id)
         new_status = None if blocklist else normalized
-        if any(v is not None for v in (email, name, new_status, attributes)):
+        changed = any(v is not None for v in (email, name, new_status, attributes))
+        if changed:
             await client.update_subscriber(
                 subscriber_id=subscriber_id,
                 email=email,
@@ -575,10 +576,19 @@ async def update_subscriber(
                 status=new_status,
                 attribs=attributes,
             )
-        if lists is not None:
-            await client.set_subscriber_lists(subscriber_id, lists)
-        if blocklist:
-            await client.blocklist_subscriber(subscriber_id)
+        try:
+            if lists is not None:
+                await client.set_subscriber_lists(subscriber_id, lists)
+                changed = True
+            if blocklist:
+                await client.blocklist_subscriber(subscriber_id)
+        except ListmonkAPIError as e:
+            if not changed:
+                raise
+            raise ToolError(
+                f"Only a part of subscriber {subscriber_id} was changed: {e} "
+                "get_subscriber shows what is stored now."
+            ) from None
 
         note = f". {_DISABLED_NOTE}" if normalized == "disabled" else ""
         return f"Successfully updated subscriber {subscriber_id}{note}"

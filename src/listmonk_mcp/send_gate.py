@@ -120,12 +120,12 @@ def check_campaign_send(
     elif campaign.get("status") == "scheduled":
         reason = "the campaign is already scheduled; set its status to draft first"
     elif str(campaign.get("status") or "") not in _STARTABLE:
-        reason = "the campaign is not in a state it can be started from"
+        reason = f"the campaign is already {campaign.get('status') or 'in an unknown state'}"
     if reason is not None:
         metrics.record_send_gate(action, "refused")
         logger.warning("send gate refused: %s %s (%s)", action, what, reason)
         raise SendRefused(
-            f"Refused: {reason} ({action}, {what}). Nothing was sent and Listmonk was not asked to send."
+            f"Refused: {reason} ({action}, {what}). This call sent nothing."
         )
     metrics.record_send_gate(action, "allowed")
     logger.warning("send gate allowed: %s %s for the send identity", action, what)

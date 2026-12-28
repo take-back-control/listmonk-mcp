@@ -29,18 +29,19 @@ class ListmonkAPIError(Exception):
     """Base exception for Listmonk API errors."""
 
 
+_AGAIN = "Try again in a few minutes."
 _MAYBE_DONE = "Listmonk may have applied the change; check before repeating it."
 
 
 def _no_answer(error: httpx.RequestError, changes: bool) -> str:
     """Why Listmonk gave no answer, without its address."""
     if isinstance(error, httpx.ConnectError | httpx.ConnectTimeout):
-        return "Listmonk cannot be reached. Try again in a few minutes."
+        return f"Listmonk cannot be reached. {_AGAIN}"
     slow = isinstance(error, httpx.TimeoutException)
     reason = "Listmonk did not answer in time." if slow else "The connection to Listmonk broke off."
     # A request that waited for a free connection was never sent.
     sent = not isinstance(error, httpx.PoolTimeout)
-    return f"{reason} {_MAYBE_DONE}" if changes and sent else reason
+    return f"{reason} {_MAYBE_DONE if changes and sent else _AGAIN}"
 
 
 def _status_text(status: int) -> str:
@@ -50,7 +51,7 @@ def _status_text(status: int) -> str:
     if status == 429:
         return "Listmonk gets too many requests (HTTP 429). Try again in a minute."
     if status in (502, 503, 504):
-        return f"Listmonk is not available right now (HTTP {status}). Try again in a few minutes."
+        return f"Listmonk is not available right now (HTTP {status}). {_AGAIN}"
     return f"Listmonk returned HTTP {status}"
 
 
@@ -464,7 +465,9 @@ class ListmonkClient:
             ref = uuid.uuid4().hex[:12]
             logger.warning("Listmonk returned HTTP %d; detail withheld (ref %s)", status, ref)
             lost = status in (502, 504) and response.request.method != "GET"
-            text = _status_text(status) + (f" {_MAYBE_DONE}" if lost else "")
+            text = _status_text(status)
+            if lost:
+                text = text.replace(_AGAIN, _MAYBE_DONE)
             raise ListmonkServerError(f"{text} (ref {ref})")
         raise ListmonkAPIError(error_message)
 
@@ -638,6 +641,9 @@ class ListmonkClient:
         try:
             return await self._request("PUT", "/api/subscribers/lists", json_data=data)
         except ListmonkServerError as e:
+            # Listmonk answers an unknown ID with 500.
+            if "HTTP 500" not in str(e):
+                raise
             raise ListmonkAPIError(f"{e}; check that the list and subscriber IDs exist") from None
 
     async def get_subscriber_activity(self, subscriber_id: int) -> dict[str, Any]:

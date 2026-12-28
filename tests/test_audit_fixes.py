@@ -88,6 +88,23 @@ class TestNoTracebackLeak:
             await server.create_http_server().call_tool("delete_campaign", {"campaign_id": 9})
         assert 'tool="delete_campaign",outcome="error"} 1' in metrics.render()
 
+    async def test_a_half_done_update_says_so(
+        self, real_client: ListmonkClient, httpx_mock: HTTPXMock
+    ) -> None:
+        httpx_mock.add_response(method="PATCH", url=f"{URL}/api/subscribers/7", json={"data": {}})
+        httpx_mock.add_response(method="GET", url=f"{URL}/api/subscribers/7",
+                                json={"data": {"id": 7, "lists": []}})
+        httpx_mock.add_response(method="PUT", url=f"{URL}/api/subscribers/lists", status_code=504)
+        with pytest.raises(ToolError) as caught:
+            await server.mcp.call_tool(
+                "update_subscriber", {"subscriber_id": 7, "name": "Ada", "lists": [1]}
+            )
+        text = str(caught.value)
+        assert "Only a part of subscriber 7 was changed" in text
+        assert "check before repeating" in text
+        assert "Try again" not in text
+        assert "IDs exist" not in text
+
     async def test_a_subscriber_left_without_lists_is_an_error(
         self, real_client: ListmonkClient, httpx_mock: HTTPXMock
     ) -> None:
