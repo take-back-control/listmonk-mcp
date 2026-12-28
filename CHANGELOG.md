@@ -20,6 +20,7 @@ public release; its changes are relative to 0.4.1.
 
 ### Fixed
 
+- **Security:** the send gate checks the campaign directly before it is sent, while no other call can change it. Before, an update at the same moment could swap in a list that may not be sent to.
 - A web page instead of an answer, such as a proxy's login or maintenance page, is an error. Before, it counted as success.
 - A name with line breaks from the public sign-up form can no longer look like another person or an instruction in the subscriber tools.
 - An empty page past the end is called that instead of an error or "none", and an unknown list is an error.

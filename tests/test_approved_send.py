@@ -10,14 +10,20 @@ production. Only the Listmonk client is a double.
 
 from __future__ import annotations
 
+import asyncio
+import json
 from collections.abc import Iterator
 from typing import Any
 
+import httpx
 import pytest
+from mcp.server.fastmcp.exceptions import ToolError
 from starlette.testclient import TestClient
 from test_auth import ACCEPT, HOST, _call, _rpc_result, _session
 
 from listmonk_mcp import auth, server
+from listmonk_mcp.client import ListmonkClient
+from listmonk_mcp.config import Config
 
 READ_TOKEN = "read-token-0123456789abcdef0123456789abcdef"
 SEND_TOKEN = "send-token-0123456789abcdef0123456789abcdef"
@@ -39,15 +45,22 @@ class SendClient:
         self.reads += 1
         return {"data": {**self.campaign, "id": campaign_id}}
 
-    async def send_campaign(self, campaign_id: int) -> dict[str, Any]:
+    async def _ask(self, campaign_id: int, gate: tuple[Any, ...]) -> None:
+        for approve in gate:
+            approve((await self.get_campaign(campaign_id))["data"])
+
+    async def send_campaign(self, campaign_id: int, *gate: Any) -> dict[str, Any]:
+        await self._ask(campaign_id, gate)
         self.sent.append(("send", campaign_id, None))
         return {"data": True}
 
-    async def schedule_campaign(self, campaign_id: int, send_at: str) -> dict[str, Any]:
+    async def schedule_campaign(self, campaign_id: int, send_at: str, *gate: Any) -> dict[str, Any]:
+        await self._ask(campaign_id, gate)
         self.sent.append(("schedule", campaign_id, send_at))
         return {"data": True}
 
-    async def change_campaign_status(self, campaign_id: int, status: str) -> dict[str, Any]:
+    async def change_campaign_status(self, campaign_id: int, status: str, *gate: Any) -> dict[str, Any]:
+        await self._ask(campaign_id, gate)
         self.sent.append(("status", campaign_id, status))
         return {"data": True}
 
@@ -233,3 +246,40 @@ class TestArchive:
         is_error, _ = _tool(http, token, "archive_campaign", {"campaign_id": 344, "archive": archive})
         assert is_error is not allowed
         assert send_client.sent == ([("archive", 344, archive)] if allowed else [])
+
+
+@pytest.mark.parametrize(("tool", "args"), [
+    ("send_campaign", ()), ("schedule_campaign", ("2030-01-01T00:00:00Z",)), ("change_campaign_status", ("scheduled",)),
+])
+async def test_a_list_swapped_in_at_the_last_moment_is_not_sent_to(
+    monkeypatch: pytest.MonkeyPatch, tool: str, args: tuple[str, ...]
+) -> None:
+    camp: dict[str, Any] = {
+        "id": 9, "name": "n", "subject": SUBJECT, "status": "draft", "send_at": None,
+        "lists": [{"id": 3}], "media": [], "attribs": {}, "body": "b", "content_type": "html",
+    }
+    started: list[Any] = []
+
+    async def listmonk(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(0.01)
+        path = request.url.path
+        if path == "/api/lists":
+            return httpx.Response(200, json={"data": {"results": [{"id": 3}, {"id": 8}]}})
+        if path.endswith("/preview"):
+            return httpx.Response(200, text="<p>x</p>")
+        if path.endswith("/status"):
+            started.append(camp["lists"])
+        elif request.method == "PUT":
+            camp["lists"] = [{"id": i} for i in json.loads(request.content)["lists"]]
+        return httpx.Response(200, json={"data": dict(camp)})
+
+    config = Config(url="http://listmonk.test", username="s", password="t", max_retries=0, send_lists="3")
+    client = ListmonkClient(config)
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(listmonk))
+    monkeypatch.setattr(server, "get_client", lambda: client)
+    monkeypatch.setattr(server, "_config", config)
+    monkeypatch.setattr(server, "_is_sender", lambda ctx: True)
+    call = getattr(server, tool)(9, *args, subject=SUBJECT, ctx=None)
+    _, refused = await asyncio.gather(server.update_campaign(9, lists=[8]), call, return_exceptions=True)
+    assert isinstance(refused, ToolError) and "may not be sent to" in str(refused)
+    assert started == []

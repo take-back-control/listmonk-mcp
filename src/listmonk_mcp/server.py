@@ -7,7 +7,7 @@ import logging
 import os
 import sys
 import time
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
@@ -118,24 +118,26 @@ def _is_sender(ctx: Context | None) -> bool:  # type: ignore[type-arg]
     return state.get(auth.IDENTITY_KEY) == auth.SEND
 
 
-async def _gate_campaign_send(
-    action: str, campaign_id: int, subject: str | None, ctx: Context | None, what: str  # type: ignore[type-arg]
-) -> None:
-    """Raise ToolError unless this is an approved campaign send. See
-    send_gate.check_campaign_send. Listmonk is only read here, and only once
-    the caller is the send identity with send lists configured."""
+def _campaign_gate(
+    action: str, subject: str | None, ctx: Context | None, what: str  # type: ignore[type-arg]
+) -> Callable[[dict[str, Any]], None]:
+    """The check that raises ToolError unless this is an approved campaign
+    send. See send_gate.check_campaign_send. The client runs it on the campaign
+    it is about to send. A caller that may never send is refused here, before
+    Listmonk is asked anything."""
     sender = _is_sender(ctx)
     allowed = _config.send_list_set() if _config is not None else frozenset()
-    try:
-        if not sender or not allowed:
-            send_gate.check_campaign_send(action, {}, sender=sender, subject=subject,
+
+    def approve(campaign: dict[str, Any]) -> None:
+        try:
+            send_gate.check_campaign_send(action, campaign, sender=sender, subject=subject,
                                           allowed_lists=allowed, what=what)
-        response = await get_client().get_campaign(campaign_id)
-        campaign = response.get("data", response) if isinstance(response, dict) else {}
-        send_gate.check_campaign_send(action, campaign, sender=sender, subject=subject,
-                                      allowed_lists=allowed, what=what)
-    except send_gate.SendRefused as refused:
-        raise ToolError(str(refused)) from None
+        except send_gate.SendRefused as refused:
+            raise ToolError(str(refused)) from None
+
+    if not sender or not allowed:
+        approve({})
+    return approve
 
 
 @asynccontextmanager
@@ -1418,11 +1420,11 @@ async def send_campaign(campaign_id: int, subject: str, ctx: Context) -> str:  #
         campaign_id: ID of the campaign to send
         subject: The campaign's exact subject, so the approval names it
     """
-    await _gate_campaign_send("send", campaign_id, subject, ctx, f"campaign {campaign_id}")
+    approve = _campaign_gate("send", subject, ctx, f"campaign {campaign_id}")
 
     async def _send_campaign_logic() -> str:
         client = get_client()
-        await client.send_campaign(campaign_id)
+        await client.send_campaign(campaign_id, approve)
 
         return f"Started sending campaign {campaign_id}. get_campaign shows how many got it."
 
@@ -1441,11 +1443,11 @@ async def schedule_campaign(campaign_id: int, send_at: str, subject: str, ctx: C
         send_at: ISO datetime with a time zone, e.g. 2027-01-05T09:00:00+08:00
         subject: The campaign's exact subject, so the approval names it
     """
-    await _gate_campaign_send("schedule", campaign_id, subject, ctx, f"campaign {campaign_id}")
+    approve = _campaign_gate("schedule", subject, ctx, f"campaign {campaign_id}")
 
     async def _schedule_campaign_logic() -> str:
         client = get_client()
-        await client.schedule_campaign(campaign_id, send_at)
+        await client.schedule_campaign(campaign_id, send_at, approve)
 
         return f"Successfully scheduled campaign {campaign_id} for {send_at}"
 
@@ -1516,13 +1518,14 @@ async def change_campaign_status(
         raise ToolError(
             f"unknown campaign status {status!r}; use draft, scheduled, running, paused or cancelled"
         )
+    checks = []
     if status in send_gate.SENDING_STATUSES:
-        await _gate_campaign_send("status", campaign_id, subject, ctx, f"campaign {campaign_id} -> {status}")
+        checks = [_campaign_gate("status", subject, ctx, f"campaign {campaign_id} -> {status}")]
 
     async def _change_status_logic() -> str:
         client = get_client()
         try:
-            await client.change_campaign_status(campaign_id, status)
+            await client.change_campaign_status(campaign_id, status, *checks)
         except ListmonkAPIError as e:
             if status not in ("paused", "cancelled"):
                 raise

@@ -932,16 +932,22 @@ class ListmonkClient:
                     f"so nothing was sent or scheduled: {e}"
                 ) from None
 
-    async def send_campaign(self, campaign_id: int) -> dict[str, Any]:
+    async def send_campaign(
+        self, campaign_id: int, approve: Callable[[dict[str, Any]], None] = lambda _: None
+    ) -> dict[str, Any]:
         """Send a campaign immediately.
+
+        ``approve`` sees the campaign that is sent and raises to stop it. No
+        other call can change the campaign in between.
 
         Listmonk v6.1.0 stores ``scheduled`` for a campaign with a future
         ``send_at``, although its reply says ``running``. So a saved date is
         cleared first and the stored status is read back.
         """
         async with self._lock("campaign", campaign_id):
-            await self._check_placeholders(campaign_id)
             camp = (await self.get_campaign(campaign_id)).get("data") or {}
+            approve(camp)
+            await self._check_placeholders(campaign_id)
             if camp.get("send_at"):
                 update = {**self._saved_campaign_fields(camp), "send_at": None}
                 await self._request("PUT", f"/api/campaigns/{campaign_id}", json_data=update)
@@ -962,8 +968,13 @@ class ListmonkClient:
             )
         return result
 
-    async def schedule_campaign(self, campaign_id: int, send_at: str) -> dict[str, Any]:
-        """Schedule a campaign for future delivery.
+    async def schedule_campaign(
+        self,
+        campaign_id: int,
+        send_at: str,
+        approve: Callable[[dict[str, Any]], None] = lambda _: None,
+    ) -> dict[str, Any]:
+        """Schedule a campaign for future delivery, if ``approve`` allows it.
 
         Listmonk's status endpoint binds only ``status`` and refuses
         ``scheduled`` while the stored campaign has no ``send_at`` ("Campaign
@@ -977,8 +988,9 @@ class ListmonkClient:
         """
         send_at = _moment("send_at", send_at, "Nothing was scheduled.")
         async with self._lock("campaign", campaign_id):
-            await self._check_placeholders(campaign_id)
             camp = (await self.get_campaign(campaign_id)).get("data") or {}
+            approve(camp)
+            await self._check_placeholders(campaign_id)
             update = {**self._saved_campaign_fields(camp), "send_at": send_at}
             await self._request("PUT", f"/api/campaigns/{campaign_id}", json_data=update)
             return await self._request(
@@ -1027,12 +1039,18 @@ class ListmonkClient:
         }
         return await self._request("POST", f"/api/campaigns/{campaign_id}/test", json_data=data)
 
-    async def change_campaign_status(self, campaign_id: int, status: str) -> dict[str, Any]:
+    async def change_campaign_status(
+        self,
+        campaign_id: int,
+        status: str,
+        approve: Callable[[dict[str, Any]], None] = lambda _: None,
+    ) -> dict[str, Any]:
         """Change a campaign's status (draft, scheduled, running, paused, cancelled)."""
         if status == "running":
-            return await self.send_campaign(campaign_id)
+            return await self.send_campaign(campaign_id, approve)
         if status == "scheduled":
             async with self._lock("campaign", campaign_id):
+                approve((await self.get_campaign(campaign_id)).get("data") or {})
                 await self._check_placeholders(campaign_id)
                 return await self._set_campaign_status(campaign_id, status)
         return await self._set_campaign_status(campaign_id, status)
