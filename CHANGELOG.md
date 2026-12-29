@@ -36,6 +36,8 @@ public release; its changes are relative to 0.4.1.
 
 ### Fixed
 
+- A long attribute with an order to the assistant keeps its mark.
+- Notes to "AIs", and notes to an assistant about an invoice or a thread, are marked; headings about AI that handles calendars or content are not.
 - The number of people a campaign would reach is right directly after a change to a list. Asked for a single list, Listmonk answers with the numbers from before.
 - `add_subscriber` speaks of double opt-in only when one of the lists is double opt-in.
 - More notes to AI assistants are found, such as "AI language models" and "KI-Assistenten, die das lesen".

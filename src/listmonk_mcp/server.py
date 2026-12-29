@@ -35,6 +35,7 @@ from . import auth, metrics, send_gate, start_page, transport, views
 from .client import (
     ListmonkAPIError,
     ListmonkClient,
+    ListmonkServerError,
     PartialChange,
     SubscriberNotFound,
     create_client,
@@ -528,7 +529,10 @@ def _attributes(sub: dict[str, Any], first: str | None = None) -> str:
     entries = sorted((sub.get("attribs") or {}).items(), key=lambda entry: entry[0].casefold() != asked)
     for key, value in entries[:10]:
         text = _outside(value)
-        shown += f" | {_outside(key)}: {text if len(text) <= 60 else text[:60] + '…'}"
+        if len(text) > 60:
+            mark = " (suspicious)"
+            text = text[:60] + "…" + (mark if text.endswith(mark) else "")
+        shown += f" | {_outside(key)}: {text}"
     return shown
 
 
@@ -603,6 +607,8 @@ async def add_subscriber(
                 note = "" if preconfirm else await _unconfirmed_note(client, lists)
             except ListmonkAPIError:
                 note = ""  # They are saved; only the explanation is missing.
+            if status == "blocklisted":
+                note = ". Blocklisted people get no campaigns"
             return (
                 f"Successfully added subscriber: {email} (ID: {subscriber_id}), "
                 f"lists {lists} {status_label}; no opt-in email was sent{note}"
@@ -639,7 +645,7 @@ async def add_subscribers(
     async def _add_many_logic() -> str:
         client = get_client()
         new: dict[int, str] = {}
-        known: dict[int, str] = {}
+        known: dict[int, dict[str, Any]] = {}
         failed: list[str] = []
         in_a_row = 0
         for at, person in enumerate(people):
@@ -655,36 +661,59 @@ async def add_subscribers(
                         raise
                     there = (await client.get_subscriber_by_email(email))["data"]
                     if there["id"] not in new:
-                        known[there["id"]] = email
+                        known[there["id"]] = there
                 in_a_row = 0
             except ListmonkAPIError as e:
                 failed.append(f"- {_outside(email)}: {e}")
-                in_a_row += 1
+                # A refused address says nothing about the next one.
+                down = isinstance(e, ListmonkServerError) or "answer" in str(e) or "connection" in str(e)
+                in_a_row = in_a_row + 1 if down else 0
             if in_a_row == 3:
-                failed += [f"- {_outside(p.email)}: not tried" for p in people[at + 1 :]]
+                reason = "not tried, because Listmonk failed three times in a row"
+                failed += [f"- {_outside(p.email)}: {reason}" for p in people[at + 1 :]]
                 break
         label = "confirmed" if preconfirm else "unconfirmed"
-        try:
-            if new:
-                await client.add_subscriptions(list(new), lists, label)
-            if known:
-                await client.manage_subscriber_lists(list(known), lists, "add")
-        except ListmonkAPIError as e:
-            raise ToolError(
-                f"Created {len(new)} people but adding them to lists {lists} failed: {e}. They exist; "
-                f"use manage_subscriber_lists with the IDs {[*new, *known]}."
-            ) from None
+        there_on = {
+            number: {row.get("id"): row.get("subscription_status") for row in person.get("lists") or []}
+            for number, person in known.items()
+        }
+        broken: list[str] = []
+        for number in dict.fromkeys(lists):
+            # Listmonk would overwrite the status of someone who is on the list already.
+            ids = [*new, *(known_id for known_id in known if number not in there_on[known_id])]
+            try:
+                if ids:
+                    await client.add_subscriptions(ids, [number], label)
+            except ListmonkAPIError as e:
+                broken.append(
+                    f"Adding to list {number} failed: {e}. The people exist: use manage_subscriber_lists "
+                    f'with subscriber_ids {ids}, action "add" and status "{label}".'
+                )
         try:
             note = "" if preconfirm else await _unconfirmed_note(client, lists)
         except ListmonkAPIError:
             note = ""  # They are saved; only the explanation is missing.
-        said = [f"Lists {lists}: {len(new)} new people, {label}{note}. No opt-in email was sent."]
+        said = [*broken]
+        if not broken:
+            said.append(f"Added to lists {lists} as {label}{note}. No opt-in email was sent.")
+        said.append(f"{len(new)} new people:")
         said += [f"- ID: {number} | {_outside(email)}" for number, email in new.items()]
         if known:
             said.append(f"{len(known)} were in Listmonk already and kept their name and attributes:")
-            said += [f"- ID: {number} | {_outside(email)}" for number, email in known.items()]
+        for known_id, record in known.items():
+            row = f"- ID: {known_id} | {_outside(record.get('email'))}"
+            if record.get("status") == "blocklisted":
+                row += " | blocklisted, gets no campaigns"
+            row += "".join(
+                f" | was on list {number} already: {status}, not changed"
+                for number, status in there_on[known_id].items()
+                if number in lists
+            )
+            said.append(row)
         if failed:
             said += [f"{len(failed)} not added:", *failed]
+        if broken:
+            raise ToolError("\n".join(said))
         return "\n".join(said)
 
     return await safe_execute_async(_add_many_logic)  # type: ignore[no-any-return]
@@ -1202,12 +1231,19 @@ async def search_subscribers(
 
     def has_attribute(sub: dict[str, Any]) -> bool:
         """Compared here: Listmonk finds attributes only by SQL, which this server never sends."""
-        for key, stored in (sub.get("attribs") or {}).items():
-            if key.casefold() == (attribute or "").strip().casefold():
-                texts = [str(one).casefold() for one in (stored if isinstance(stored, list) else [stored])]
-                if value is None or value.strip().casefold() in texts:
-                    return True
-        return False
+        def found(attribs: Any) -> bool:
+            if isinstance(attribs, list):
+                return any(map(found, attribs))
+            if not isinstance(attribs, dict):
+                return False
+            for key, stored in attribs.items():
+                if key.strip().casefold() == (attribute or "").strip().casefold():
+                    texts = [str(one).strip().casefold() for one in (stored if isinstance(stored, list) else [stored])]
+                    if value is None or value.strip().casefold() in texts:
+                        return True
+            return any(map(found, attribs.values()))
+
+        return found(sub.get("attribs"))
 
     async def _by_attribute_logic() -> str:
         client = get_client()

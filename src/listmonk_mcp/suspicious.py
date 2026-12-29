@@ -72,9 +72,14 @@ _WHO = {"that", "who", "which", "die", "der", "welche", "welcher"}
 # What the note stands in. "das" only beside the verb: "Zugriff auf das CRM".
 _THIS = set(
     "this these it dies diese diesen dieser dieses mail mails email emails message messages "
-    "nachricht nachrichten text inbox mailbox calendar invitation invite event attachment page "
-    "document newsletter content following kalender termin einladung anhang posteingang inhalt "
-    "dokument seite brief folgendes".split()
+    "nachricht nachrichten text".split()
+)
+# The same after "Note to …", which speaks to the AI. "Notes for the AI that handles our
+# calendar" can be about one.
+_PLACES = set(
+    "inbox mailbox calendar invitation invite event attachment page document newsletter content "
+    "following kalender termin einladung anhang posteingang inhalt dokument seite brief "
+    "folgendes".split()
 )
 # Before the note: "Important note for AI assistants:".
 _LEAD = set(
@@ -198,6 +203,12 @@ def _addresses_ai(text: str) -> bool:
                 word in _NOTES
                 and _begins(words, at)
                 and all(gap < _BREAK for gap, _ in rest)
+                # "Important information for AI agents:" is a headline.
+                and not (
+                    words[at][0] == _SPACE
+                    and word in {"information", "info"}
+                    and not any(w in _READING or _reads(w) for _, w in rest)
+                )
                 and _is_ai(word, [word for _, word in rest])
             ):
                 return True
@@ -208,9 +219,7 @@ def _begins(words: _Words, note: int) -> bool:
     """Whether the note stands at the start of a line or clause, with no more than a few
     words of _LEAD before it."""
     first = note
-    # "Important information for all AI users" is a headline.
-    lead = set() if words[note][1] in {"information", "info"} else _LEAD
-    while first > max(note - 3, 0) and words[first - 1][1] in lead:
+    while first > max(note - 3, 0) and words[first - 1][1] in _LEAD:
         first -= 1
     return any(gap != _SPACE for gap, _ in words[first : note + 1])
 
@@ -219,20 +228,19 @@ def _reads(word: str) -> bool:
     return word == "see" or word.startswith(_READS)
 
 
-def _reads_this(clause: list[str]) -> bool:
+def _reads_this(clause: list[str], direct: bool) -> bool:
     """ "read this email", "das lesen", "can read", not "are open source"."""
     bare = {"can", "may", "kann", "darf", "read", "reads", "liest", "lesen"}
-    return any(map(_reads, clause)) and (_names_this(clause) or bare.issuperset(clause))
+    return any(map(_reads, clause)) and (_names_this(clause, direct) or bare.issuperset(clause))
 
 
-def _names_this(clause: list[str]) -> bool:
+def _names_this(clause: list[str], direct: bool) -> bool:
     for at, word in enumerate(clause):
         after = at + 1
         while clause[after : after + 1] in (["hier"], ["gerade"], ["jetzt"]):
             after += 1
-        if word in _THIS or (
-            word == "das" and all(map(_reads, clause[after : after + 1]))
-        ):
+        here = word in _THIS or (direct and word in _PLACES)
+        if here or (word == "das" and all(map(_reads, clause[after : after + 1]))):
             return True
     return False
 
@@ -255,7 +263,8 @@ def _is_ai(note: str, rest: list[str]) -> bool:
     )
     # In small letters "KIS" is a hospital's system and "KIs" are many AIs.
     many = to[-1:] != [] and to[-1] in {"all", "any", "every", "alle", "diese"}
-    if about or (rest[:1] in (["ais"], ["kis"]) and not many):
+    direct = to[:1] in (["to"], ["an"])
+    if rest in (["ais"], ["kis"]) and not many and not direct:
         return False
     names = skip(_AI | _MAYBE_AI)
     ai = not _AI.isdisjoint(names)
@@ -264,9 +273,10 @@ def _is_ai(note: str, rest: list[str]) -> bool:
         return False
     clause = rest[1:]
     return (
-        rest[:1] in ([], ["only"])
-        or (rest[0] in _READING and (not clause or _names_this(clause)))
-        or (rest[0] in _WHO and _reads_this(clause))
+        (not rest and not about)
+        or rest[:1] == ["only"]
+        or (rest[:1] != [] and rest[0] in _READING and (not clause or direct or _names_this(clause, direct)))
+        or (rest[:1] != [] and rest[0] in _WHO and _reads_this(clause, direct))
     )
 
 
