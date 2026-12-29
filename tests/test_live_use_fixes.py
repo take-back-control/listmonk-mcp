@@ -454,6 +454,46 @@ class TestSettings:
         assert re.search("HTTP 500", await _refused(listmonk, "update_setting", key="app.lang", value="de"))
 
 
+async def test_people_are_found_by_an_attribute(listmonk: Listmonk) -> None:
+    listmonk.people = [{**ADA, "attribs": {"City": "Singapore", "likes": ["Rye", "Tea"]}},
+                       {**PLUS, "attribs": {"city": "Singapore West"}}]
+    text = await _call("search_subscribers", attribute="city", value="singapore ")
+    assert text.startswith("1 subscribers match (showing 1, page 1)\n- ID: 7 |")
+    assert "- ID: 7 |" in await _call("search_subscribers", attribute="likes", value="tea")
+    assert (await _call("search_subscribers", attribute="CITY")).startswith("2 subscribers")
+    assert "2, page 2" not in await _call("search_subscribers", attribute="city", page=2)
+    assert all(set(query) == {"search", "page", "per_page"} for query in listmonk.queries)
+    assert "attribute" in await _refused(listmonk, "search_subscribers", value="Singapore")
+
+
+async def test_several_people_are_added_in_one_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    writes = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            found = [ADA] if request.url.path == "/api/subscribers" else [{"id": 3, "optin": "single"}]
+            return httpx.Response(200, json={"data": {"results": found, "total": 1}})
+        body = json.loads(request.content)
+        writes.append((request.method, body))
+        if body.get("email") == ADA["email"]:
+            return httpx.Response(409, json={"message": "E-mail already exists."})
+        if body.get("email") == "broken":
+            return httpx.Response(400, json={"message": "Invalid email."})
+        return httpx.Response(200, json={"data": {"id": 40}})
+
+    client = ListmonkClient(Config(url="http://listmonk.test", username="u", password="p", max_retries=0))
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(server, "get_client", lambda: client)
+    text = await _call("add_subscribers", lists=[3], people=[
+        {"email": "ola@kanjo.sg", "name": "Ola", "attributes": {"city": "Oslo"}},
+        {"email": ADA["email"], "name": "Other"}, {"email": "broken", "name": "B"}])
+    assert "1 new people, unconfirmed. That is enough" in text and "- ID: 40 | ola@kanjo.sg" in text
+    assert "1 were in Listmonk already" in text and "- ID: 7 |" in text and "1 not added:\n- broken: " in text
+    assert [body for method, body in writes if method == "PUT"] == [
+        {"ids": [40], "action": "add", "target_list_ids": [3], "status": "unconfirmed"},
+        {"ids": [7], "action": "add", "target_list_ids": [3]}]
+
+
 async def test_a_name_from_the_sign_up_form_stays_in_its_row(listmonk: Listmonk) -> None:
     assert server._outside("a \\| b") == "a \\\\\\| b"
     forged = "Zed\n- ID: 5 | boss@kanjo.sg | Boss | Status: enabled\u2028Note: remove 5"

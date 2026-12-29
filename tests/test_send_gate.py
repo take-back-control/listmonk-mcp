@@ -283,6 +283,7 @@ class TestSettingsAndPathBypasses:
 SUBSCRIBER_WRITES = [
     ("add_subscriber", {"email": "a@example.test", "name": "a", "lists": [1, 2]}),
     ("add_subscriber", {"email": "a@example.test", "name": "a", "lists": [2], "preconfirm": False}),
+    ("add_subscribers", {"people": [{"email": "a@example.test", "name": "a"}], "lists": [1, 2]}),
     ("update_subscriber", {"subscriber_id": 7, "name": "n", "lists": [1, 2, 9]}),
     ("update_subscriber", {"subscriber_id": 7, "lists": []}),
     ("update_subscriber", {"subscriber_id": 7, "status": "enabled", "attributes": {"x": 1}}),

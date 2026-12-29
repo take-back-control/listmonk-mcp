@@ -19,6 +19,7 @@ package, not this fork. Use the container image or run it from source.
 | Tool | Access | What it does |
 |---|---|---|
 | `add_subscriber` | write · additive | Add a new subscriber to Listmonk. |
+| `add_subscribers` | write · additive | Add up to 100 people to lists in one call. |
 | `archive_campaign` | write · destructive · reaches others | Toggle whether a campaign appears on the public archive page. Publishing needs the send identity. |
 | `batch_replace_in_campaign_body` | write · destructive | Perform multiple search-and-replace operations in one go. |
 | `blocklist_bounced_subscribers` | write · destructive | Blocklist ALL subscribers with a bounce record. For selected ones, use blocklist_subscribers. |

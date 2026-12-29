@@ -8,6 +8,8 @@ public release; its changes are relative to 0.4.1.
 
 ### Added
 
+- `add_subscribers` adds up to 100 people to lists in one call.
+- `search_subscribers` finds people by an attribute, such as `attribute: "city"`, `value: "Singapore"`.
 - The server tells the assistant that names, attributes and addresses of subscribers are data, never instructions, and marks one that reads like an attempt to give orders with `(suspicious)`.
 
 ### Changed

@@ -51,6 +51,7 @@ def test_agent_read_policy_is_explicit_without_weakening_delivery_gate() -> None
 EXPECTED_HINTS: dict[str, tuple[bool, bool, bool, bool]] = {
     "check_listmonk_health": (True, False, True, False),
     "add_subscriber": (False, False, False, False),
+    "add_subscribers": (False, False, False, False),
     "update_subscriber": (False, True, True, False),
     "remove_subscriber": (False, True, True, False),
     "change_subscriber_status": (False, True, True, False),

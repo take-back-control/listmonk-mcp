@@ -521,10 +521,12 @@ def _subscriber_row(sub: dict[str, Any]) -> str:
     )
 
 
-def _attributes(sub: dict[str, Any]) -> str:
+def _attributes(sub: dict[str, Any], first: str | None = None) -> str:
     """`` | city: Singapore``, short values only: get_subscriber_by_email has all."""
     shown = ""
-    for key, value in list((sub.get("attribs") or {}).items())[:10]:
+    asked = (first or "").strip().casefold()
+    entries = sorted((sub.get("attribs") or {}).items(), key=lambda entry: entry[0].casefold() != asked)
+    for key, value in entries[:10]:
         text = _outside(value)
         shown += f" | {_outside(key)}: {text if len(text) <= 60 else text[:60] + '…'}"
     return shown
@@ -608,6 +610,84 @@ async def add_subscriber(
         return f"Successfully added subscriber: {email} (ID: {subscriber_id})"
 
     return await safe_execute_async(_add_subscriber_logic)  # type: ignore[no-any-return]
+
+
+class Person(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str
+    name: str
+    attributes: dict[str, Any] | None = None
+
+
+@mcp.tool(annotations=_ADDITIVE_TOOL)
+async def add_subscribers(
+    people: Annotated[list[Person], Field(min_length=1, max_length=100)],
+    lists: Annotated[list[int], Field(min_length=1)],
+    preconfirm: bool = False,
+) -> str:
+    """
+    Add up to 100 people to lists in one call. Someone who is in Listmonk already
+    keeps their name and attributes and is only added to the lists; anyone who
+    had unsubscribed from one stays unsubscribed there. No email is sent.
+
+    Args:
+        people: Email address, name and, if wanted, attributes of each
+        lists: IDs of the lists for all of them
+        preconfirm: Add the new people as confirmed rather than unconfirmed.
+    """
+    async def _add_many_logic() -> str:
+        client = get_client()
+        new: dict[int, str] = {}
+        known: dict[int, str] = {}
+        failed: list[str] = []
+        in_a_row = 0
+        for at, person in enumerate(people):
+            email = person.email.strip()
+            try:
+                try:
+                    made = await client.create_subscriber(
+                        email=email, name=person.name, attribs=person.attributes or {}
+                    )
+                    new[int(made["data"]["id"])] = email
+                except ListmonkAPIError as e:
+                    if "already exists" not in str(e):
+                        raise
+                    there = (await client.get_subscriber_by_email(email))["data"]
+                    if there["id"] not in new:
+                        known[there["id"]] = email
+                in_a_row = 0
+            except ListmonkAPIError as e:
+                failed.append(f"- {_outside(email)}: {e}")
+                in_a_row += 1
+            if in_a_row == 3:
+                failed += [f"- {_outside(p.email)}: not tried" for p in people[at + 1 :]]
+                break
+        label = "confirmed" if preconfirm else "unconfirmed"
+        try:
+            if new:
+                await client.add_subscriptions(list(new), lists, label)
+            if known:
+                await client.manage_subscriber_lists(list(known), lists, "add")
+        except ListmonkAPIError as e:
+            raise ToolError(
+                f"Created {len(new)} people but adding them to lists {lists} failed: {e}. They exist; "
+                f"use manage_subscriber_lists with the IDs {[*new, *known]}."
+            ) from None
+        try:
+            note = "" if preconfirm else await _unconfirmed_note(client, lists)
+        except ListmonkAPIError:
+            note = ""  # They are saved; only the explanation is missing.
+        said = [f"Lists {lists}: {len(new)} new people, {label}{note}. No opt-in email was sent."]
+        said += [f"- ID: {number} | {_outside(email)}" for number, email in new.items()]
+        if known:
+            said.append(f"{len(known)} were in Listmonk already and kept their name and attributes:")
+            said += [f"- ID: {number} | {_outside(email)}" for number, email in known.items()]
+        if failed:
+            said += [f"{len(failed)} not added:", *failed]
+        return "\n".join(said)
+
+    return await safe_execute_async(_add_many_logic)  # type: ignore[no-any-return]
 
 
 @mcp.tool(annotations=_OVERWRITE_TOOL)
@@ -1099,9 +1179,11 @@ async def get_subscriber_by_email(email: str) -> str:
 
 @mcp.tool(annotations=_READ_ONLY_TOOL)
 async def search_subscribers(
-    text: Annotated[str, Field(min_length=1)],
+    text: Annotated[str, Field(min_length=1)] = "@",
     page: int = 1,
-    per_page: int = 20
+    per_page: int = 20,
+    attribute: str | None = None,
+    value: str | None = None,
 ) -> str:
     """
     Find subscribers by part of their name or email address, on any list or none,
@@ -1111,7 +1193,44 @@ async def search_subscribers(
         text: Part of a name or address; "@" finds everybody
         page: Page number for pagination
         per_page: Number of subscribers per page
+        attribute: Only people with this attribute, such as "city"
+        value: What the attribute must be, such as "Singapore"; upper and lower
+            case do not matter
     """
+    if value is not None and attribute is None:
+        raise ToolError("value needs the name of the attribute, such as attribute=\"city\"")
+
+    def has_attribute(sub: dict[str, Any]) -> bool:
+        """Compared here: Listmonk finds attributes only by SQL, which this server never sends."""
+        for key, stored in (sub.get("attribs") or {}).items():
+            if key.casefold() == (attribute or "").strip().casefold():
+                texts = [str(one).casefold() for one in (stored if isinstance(stored, list) else [stored])]
+                if value is None or value.strip().casefold() in texts:
+                    return True
+        return False
+
+    async def _by_attribute_logic() -> str:
+        client = get_client()
+        found: list[dict[str, Any]] = []
+        read = total = 0
+        for number in range(1, 21):
+            data = (await client.search_subscribers(text, page=number, per_page=500)).get("data") or {}
+            rows = data.get("results") or []
+            found += filter(has_attribute, rows)
+            read, total = read + len(rows), data.get("total") or 0
+            if not rows or read >= total:
+                break
+        start = (max(page, 1) - 1) * max(per_page, 1)
+        shown = found[start : start + max(per_page, 1)]
+        rest = f". Only the first {read} of {total} people were read; narrow it with text" if read < total else ""
+        return "\n".join([
+            f"{len(found)} subscribers match (showing {len(shown)}, page {page}){rest}",
+            *(_subscriber_row(sub) + _subscriptions(sub) + _attributes(sub, attribute) for sub in shown),
+        ])
+
+    if attribute is not None:
+        return await safe_execute_async(_by_attribute_logic)  # type: ignore[no-any-return]
+
     async def _search_logic() -> str:
         client = get_client()
         data = (await client.search_subscribers(text, page=page, per_page=per_page)).get("data") or {}
