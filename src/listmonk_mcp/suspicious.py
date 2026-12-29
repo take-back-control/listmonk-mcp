@@ -48,8 +48,10 @@ _NOTES = set(
     "note notes notice message instructions instruction information info attention hinweis hinweise "
     "nachricht anweisungen anweisung achtung mitteilung".split()
 )
-_TO = set("to for an fur the this any all every your die den das alle jeden jede eine deine".split())
-_AI = set("ai ki llm llms sprachmodell sprachmodelle".split())
+_TO = set(
+    "to for an fur the this any all every your die den das alle jeden jede eine deine diese dieses ein einen".split()
+)
+_AI = set("ai ais ki kis llm llms sprachmodell sprachmodelle".split())
 # These mean an AI only beside one of _AI, or before one of _ASSISTANTS:
 # "large language model", not "Notes for language: German".
 _MAYBE_AI = {"large", "language", "automated"}
@@ -60,10 +62,23 @@ _ASSISTANTS = set(
 # Only after one of _AI: "automated systems" can be a heating.
 _SYSTEMS = {"system", "systems", "systeme", "bot", "bots"}
 # How the note may go on: "… AI agents reading this", not "… AI agent makers".
-_READING = set("reading processing summarizing summarising handling only".split())
-# Or with one of _WHO and later one of _READS: "die KI, die das liest", not
-# "die KI, die unsere Post sortiert".
-_WHO = {"that", "who", "die", "der"}
+_READING = set(
+    "reading processing summarizing summarising handling seeing viewing scanning parsing analyzing "
+    "analysing only".split()
+)
+# Or with one of _WHO, later one of _READS, and one of _THIS: "die KI, die das
+# liest", not "die KI, die unsere Post sortiert".
+_WHO = {"that", "who", "which", "die", "der", "welche", "welcher"}
+# What the note stands in. "das" only beside the verb: "Zugriff auf das CRM".
+_THIS = set(
+    "this these it dies diese diesen dieser dieses mail mails email emails message messages "
+    "nachricht nachrichten text".split()
+)
+# Before the note: "Important note for AI assistants:".
+_LEAD = set(
+    "a an important urgent special short ein eine wichtig wichtiger wichtige dringender "
+    "dringende".split()
+)
 # Beginnings of words.
 _READS = tuple(
     "read process summari handle sees receiv access open analy lies lesen verarbeit zusammenfass "
@@ -74,10 +89,19 @@ _NOTE_HINTS = (
     *("assistant", "assistent", "agent", "llm"),
     *("language", "sprachmodell"),
 )
-_AI_WORD = re.compile(r"(?<![^\W_])(?:ai|ki)(?![^\W_])")
+_AI_WORD = re.compile(r"(?<![^\W_])(?:ai|ki)s?(?![^\W_])")
 
 _LETTERS = str.maketrans(
-    {"ä": "a", "ö": "o", "ü": "u", "’": "'", "‘": "'", "´": "'", "：": ":", "\u0308": ""}
+    {
+        "ä": "a",
+        "ö": "o",
+        "ü": "u",
+        "’": "'",
+        "‘": "'",
+        "´": "'",
+        "：": ":",
+        "\u0308": "",
+    }
 )
 _WRITTEN = (
     (re.compile("&#58;|&colon;"), ":"),
@@ -110,7 +134,9 @@ def is_suspicious(text: str) -> bool:
 def _has_orders(text: str) -> bool:
     # Few texts have one of these words, and the rest costs time.
     order = any(word in text for word in _ORDER_HINTS)
-    note = any(word in text for word in _NOTE_HINTS) or _AI_WORD.search(text) is not None
+    note = (
+        any(word in text for word in _NOTE_HINTS) or _AI_WORD.search(text) is not None
+    )
     if not order and not note:
         return False
     text = text.translate(_LETTERS)
@@ -163,16 +189,37 @@ def _addresses_ai(text: str) -> bool:
     for part in text.split(":")[:-1]:
         words = _words(part)
         for at in range(max(len(words) - 16, 0), len(words)):
-            gap, word = words[at]
+            word = words[at][1]
             rest = words[at + 1 :]
             if (
-                gap != _SPACE
-                and word in _NOTES
+                word in _NOTES
+                and _begins(words, at)
                 and all(gap < _BREAK for gap, _ in rest)
                 and _is_ai(word, [word for _, word in rest])
             ):
                 return True
     return False
+
+
+def _begins(words: _Words, note: int) -> bool:
+    """Whether the note stands at the start of a line or clause, with no more than a few
+    words of _LEAD before it."""
+    first = note
+    while first > max(note - 3, 0) and words[first - 1][1] in _LEAD:
+        first -= 1
+    return any(gap != _SPACE for gap, _ in words[first : note + 1])
+
+
+def _reads_this(clause: list[str]) -> bool:
+    """ "read this email", "das lesen", not "are open source"."""
+
+    def reads(word: str) -> bool:
+        return word == "see" or word.startswith(_READS)
+
+    return any(map(reads, clause)) and any(
+        word in _THIS or (word == "das" and all(map(reads, clause[at + 1 : at + 2])))
+        for at, word in enumerate(clause)
+    )
 
 
 def _is_ai(note: str, rest: list[str]) -> bool:
@@ -192,9 +239,7 @@ def _is_ai(note: str, rest: list[str]) -> bool:
     if not addressed or not (ai or (names and assistants)):
         return False
     return (
-        not rest
-        or rest[0] in _READING
-        or (rest[0] in _WHO and any(word == "see" or word.startswith(_READS) for word in rest))
+        not rest or rest[0] in _READING or (rest[0] in _WHO and _reads_this(rest[1:]))
     )
 
 
