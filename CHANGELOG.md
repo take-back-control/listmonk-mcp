@@ -33,6 +33,7 @@ public release; its changes are relative to 0.4.1.
 
 ### Fixed
 
+- `preview_existing_campaign` warns when readers of a plain campaign would see the HTML code of its template.
 - A bounce with very many backslashes no longer holds up the server, and `delete_bounce` marks a suspicious address.
 - **Security:** more notes to AI assistants are marked as suspicious, such as `Note to all AI models: …` and a note in bold.
 - **Security:** the send gate checks the campaign directly before it is sent, while no other call can change it. Before, an update at the same moment could swap in a list that may not be sent to.

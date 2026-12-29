@@ -1423,6 +1423,14 @@ async def preview_existing_campaign(
         parts = [f"Campaign ID: {campaign_id}\nSubject: {campaign.get('subject')}"]
         parts.append(await _recipients(client, campaign))
         parts.append(f"```html\n{page}\n```" if as_html else f"Text:\n{page.strip() if plain else page_text(page)}")
+        # Listmonk puts its default HTML template around a plain campaign too.
+        tags = re.compile(r"<(?:!doctype|html|body|table|div)\b", re.IGNORECASE)
+        if plain and len(tags.findall(page)) > len(tags.findall(campaign.get("body") or "")):
+            parts.insert(1, (
+                "**Warning:** readers get the HTML code below as plain text, because the campaign has an "
+                "HTML template. Give it a template of type campaign without HTML, only "
+                "`{{ template \"content\" . }}` and an unsubscribe link `{{ UnsubscribeURL }}`."
+            ))
         # The default root URL of Listmonk: such links work for nobody else.
         if re.search(r"https?://(?:localhost|127\.0\.0\.1)[:/]", page):
             parts.append(
@@ -1456,6 +1464,7 @@ async def create_campaign(
         content_type: Content type
         body: Campaign content body
         template_id: Template of type campaign. Without it the default one.
+            For content_type plain it must have no HTML: readers would see the code.
             For content_type visual it must be of type campaign_visual, with no body: its content
             is copied into the campaign.
         tags: Campaign tags
