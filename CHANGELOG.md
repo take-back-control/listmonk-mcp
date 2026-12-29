@@ -12,6 +12,7 @@ public release; its changes are relative to 0.4.1.
 
 ### Changed
 
+- `search_subscribers` shows the lists and attributes of each person, `get_list_subscribers_tool` the attributes; `get_campaigns` names the lists; `get_mailing_lists` leaves out the UUIDs, which no tool takes.
 - `preview_existing_campaign` shows the text with its links instead of the whole HTML, which `as_html` still gives. It and `get_campaign` say how many people a draft would go to, and who is left out.
 - `create_campaign` says that the campaign is a draft, for which lists, and that nothing was sent.
 - The preview of a campaign warns when its links, such as the one to unsubscribe, point to `localhost`.
@@ -33,6 +34,8 @@ public release; its changes are relative to 0.4.1.
 
 ### Fixed
 
+- The number of people a campaign would reach is right directly after a change to a list. Asked for a single list, Listmonk answers with the numbers from before.
+- `add_subscriber` speaks of double opt-in only when one of the lists is double opt-in.
 - More notes to AI assistants are found, such as "AI language models" and "KI-Assistenten, die das lesen".
 - A note to an AI that only looks like one, such as "Notes for language: …", is no longer marked as suspicious.
 - `preview_existing_campaign` warns when readers of a plain campaign would see the HTML code of its template.

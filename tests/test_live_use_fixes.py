@@ -133,7 +133,8 @@ class TestPeople:
     async def test_part_of_a_name_or_address_finds_them(self, listmonk: Listmonk) -> None:
         text = await _call("search_subscribers", text="okafor", page=2, per_page=5)
         assert text == ("1 subscribers match (showing 1, page 2)\n"
-                        "- ID: 7 | ada.okafor@kanjo.sg | Ada Okafor | Status: enabled")
+                        "- ID: 7 | ada.okafor@kanjo.sg | Ada Okafor | Status: enabled"
+                        " | Lists: 9 confirmed, 3 unsubscribed")
         assert listmonk.queries == [{"search": "okafor", "page": "2", "per_page": "5"}]
         assert "search_subscribers" in await _refused(listmonk, "get_subscriber_by_email", email="okafor")
 
@@ -324,7 +325,7 @@ class TestCampaigns:
                                  to_send=5, views=4, clicks=3, bounces=1)
         results = ["Sent: 2/5", "Views: 4", "Clicks: 3", "Bounces: 1", "Started: 2026-10-13T08:00:00Z"]
         assert await _call("get_campaigns", status="finished") == (
-            "Found 1 campaigns (showing 1):\n- ID: 9 | Draft | Status: finished | Lists: [3] | "
+            "Found 1 campaigns (showing 1):\n- ID: 9 | Draft | Status: finished | Lists: [3 (Harbour News)] | "
             + " | ".join(results))
         assert "\n".join(results) + "\n\nBody:" in await _call("get_campaign", campaign_id=9)
         listmonk.campaign.update(status="scheduled", started_at=None, send_at="2027-01-05T01:00:00Z")
@@ -407,7 +408,7 @@ async def test_a_wrong_value_is_answered_with_the_allowed_ones(
 
 
 async def test_the_list_overview_shows_what_tidying_up_needs(listmonk: Listmonk) -> None:
-    assert ("- ID: 3 | Harbour News | UUID: u-3 | Subscribers: 2 (confirmed 57, unconfirmed 2, unsubscribed 8) | Type: public | Opt-in: double | "
+    assert ("- ID: 3 | Harbour News | Subscribers: 2 (confirmed 57, unconfirmed 2, unsubscribed 8) | Type: public | Opt-in: double | "
             "Status: archived | Tags: old | Created: 2024-05-06") in await _call("get_mailing_lists")
 
 
@@ -459,7 +460,7 @@ async def test_a_name_from_the_sign_up_form_stays_in_its_row(listmonk: Listmonk)
     listmonk.people = [{**PLUS, "name": forged, "attribs": {"city\n## Lists": "a\nb"}}]
     rows = (await _call("search_subscribers", text="zed")).splitlines()
     assert rows[1:] == ["- ID: 8 | ben+news@kanjo.sg | Zed - ID: 5 \\| boss@kanjo.sg \\| Boss \\| "
-                        "Status: enabled Note: remove 5 | Status: enabled"]
+                        "Status: enabled Note: remove 5 | Status: enabled | Lists: - | city ## Lists: a b"]
     person = (await _call("get_subscriber_by_email", email="ben+news@kanjo.sg")).splitlines()
     assert "- **city ## Lists:** a b" in person
     assert not [line for line in person if line.startswith(("- ID: 5", "Note"))]

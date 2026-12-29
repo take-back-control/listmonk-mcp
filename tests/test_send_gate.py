@@ -137,9 +137,12 @@ class TestSubscriberWritesUseSafeRequests:
         httpx_mock.add_response(method="PUT", url=f"{URL}/api/subscribers/lists", json={"data": True},
                                 match_json={"ids": [40], "action": "add", "target_list_ids": [1, 2],
                                             "status": "unconfirmed"})
+        httpx_mock.add_response(method="GET", url=f"{URL}/api/lists?per_page=all", json={"data": {"results": [
+            {"id": 1, "optin": "single"}, {"id": 2, "optin": "double"}, {"id": 3, "optin": "double"}]}})
         text = _text(await server.mcp.call_tool(
             "add_subscriber", {"email": "a@example.test", "name": "a", "lists": [1, 2]}))
         assert "ID: 40" in text and "no opt-in email was sent" in text
+        assert text.endswith("nothing is sent until confirmed: list 2")
 
     async def test_add_with_preconfirm_subscribes_confirmed(
         self, real_client: ListmonkClient, httpx_mock: HTTPXMock

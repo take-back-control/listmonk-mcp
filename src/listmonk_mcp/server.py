@@ -521,6 +521,35 @@ def _subscriber_row(sub: dict[str, Any]) -> str:
     )
 
 
+def _attributes(sub: dict[str, Any]) -> str:
+    """`` | city: Singapore``, short values only: get_subscriber_by_email has all."""
+    shown = ""
+    for key, value in list((sub.get("attribs") or {}).items())[:10]:
+        text = _outside(value)
+        shown += f" | {_outside(key)}: {text if len(text) <= 60 else text[:60] + '…'}"
+    return shown
+
+
+def _subscriptions(sub: dict[str, Any]) -> str:
+    lists = ", ".join(
+        f"{lst.get('id')} {lst.get('subscription_status')}" for lst in sub.get("lists") or []
+    )
+    return f" | Lists: {lists or '-'}"
+
+
+async def _unconfirmed_note(client: ListmonkClient, list_ids: list[int]) -> str:
+    """What "unconfirmed" means on these lists."""
+    lists = (await client.get_lists()).get("data") or {}
+    double = [
+        str(lst["id"])
+        for lst in lists.get("results") or []
+        if lst.get("id") in list_ids and lst.get("optin") == "double"
+    ]
+    if not double:
+        return ". That is enough to get campaigns: no list among them is double opt-in"
+    return f". Double opt-in, so nothing is sent until confirmed: list {', '.join(double)}"
+
+
 @mcp.tool(annotations=_ADDITIVE_TOOL)
 async def add_subscriber(
     email: str,
@@ -568,10 +597,13 @@ async def add_subscriber(
                     f"Created subscriber {email} (ID: {subscriber_id}) but adding lists "
                     f"{lists} failed: {e}. The subscriber exists; check its lists."
                 ) from None
+            try:
+                note = "" if preconfirm else await _unconfirmed_note(client, lists)
+            except ListmonkAPIError:
+                note = ""  # They are saved; only the explanation is missing.
             return (
                 f"Successfully added subscriber: {email} (ID: {subscriber_id}), "
-                f"lists {lists} {status_label}; no opt-in email was sent"
-                + ("" if preconfirm else ". A double opt-in list sends nothing until confirmed")
+                f"lists {lists} {status_label}; no opt-in email was sent{note}"
             )
         return f"Successfully added subscriber: {email} (ID: {subscriber_id})"
 
@@ -743,7 +775,8 @@ async def patch_subscriber(
 @mcp.tool(annotations=_OVERWRITE_TOOL)
 async def blocklist_subscriber(subscriber_id: int) -> str:
     """
-    Blocklist a single subscriber (cannot be re-subscribed without manual action).
+    Blocklist a single subscriber: no campaigns from any list, and every
+    subscription becomes "unsubscribed". The entry stays, so that the block holds.
 
     Args:
         subscriber_id: ID of the subscriber to blocklist.
@@ -752,7 +785,7 @@ async def blocklist_subscriber(subscriber_id: int) -> str:
         client = get_client()
         label = await _subscriber_label(client, subscriber_id)
         await client.blocklist_subscriber(subscriber_id)
-        return f"Successfully blocklisted subscriber {label}"
+        return f"Successfully blocklisted subscriber {label}: unsubscribed from every list, gets no campaigns"
 
     return await safe_execute_async(_blocklist_logic)  # type: ignore[no-any-return]
 
@@ -1008,7 +1041,7 @@ async def blocklist_bounced_subscribers() -> str:
 # Subscriber Import Tools
 @mcp.tool(annotations=_READ_ONLY_TOOL)
 async def get_import_status() -> str:
-    """Get the status of the current/last subscriber import."""
+    """Get the status of the current/last subscriber import. Imports are started in the Listmonk admin UI."""
     async def _status_logic() -> str:
         client = get_client()
         result = await client.get_import_status()
@@ -1071,7 +1104,8 @@ async def search_subscribers(
     per_page: int = 20
 ) -> str:
     """
-    Find subscribers by part of their name or email address, on any list or none.
+    Find subscribers by part of their name or email address, on any list or none,
+    with their lists, the subscription status on each, and attributes such as a city.
 
     Args:
         text: Part of a name or address; "@" finds everybody
@@ -1084,7 +1118,7 @@ async def search_subscribers(
         subscribers = data.get("results") or []
         return "\n".join([
             f"{data.get('total', 0)} subscribers match (showing {len(subscribers)}, page {page})",
-            *map(_subscriber_row, subscribers),
+            *(_subscriber_row(sub) + _subscriptions(sub) + _attributes(sub) for sub in subscribers),
         ])
 
     return await safe_execute_async(_search_logic)  # type: ignore[no-any-return]
@@ -1102,7 +1136,7 @@ async def get_mailing_lists() -> str:
     """
     Get all mailing lists.
 
-    Returns their IDs, UUIDs, names, subscriber counts, types, opt-in, status, tags and creation dates.
+    Returns their IDs, names, subscriber counts, types, opt-in, status, tags and creation dates.
     The count includes people who unsubscribed; they get no campaigns. On a
     double opt-in list only confirmed people do.
     """
@@ -1120,7 +1154,6 @@ async def get_mailing_lists() -> str:
         for lst in lists:
             list_items.append(
                 f"- ID: {lst.get('id')} | {lst.get('name')} | "
-                f"UUID: {lst.get('uuid')} | "
                 f"Subscribers: {_list_size(lst)} | "
                 f"Type: {lst.get('type', 'unknown')} | "
                 f"Opt-in: {lst.get('optin', 'unknown')} | "
@@ -1231,7 +1264,7 @@ async def get_list_subscribers_tool(
 ) -> str:
     """
     Get subscribers for a specific mailing list. "Status" is that of the person,
-    "Subscription" that on this list. Unsubscribed and blocklisted people get no
+    "Subscription" that on this list; attributes such as a city follow. Unsubscribed and blocklisted people get no
     campaigns; disabled people do. Unconfirmed people get them on a single
     opt-in list, not on a double opt-in one.
 
@@ -1259,7 +1292,7 @@ async def get_list_subscribers_tool(
                 (e.get("subscription_status") for e in sub.get("lists") or [] if e.get("id") == list_id),
                 "unknown",
             )
-            rows.append(f"{_subscriber_row(sub)} | Subscription: {subscription}")
+            rows.append(f"{_subscriber_row(sub)} | Subscription: {subscription}{_attributes(sub)}")
         return "\n".join([f"List {list_id}: {total} subscribers (showing {len(subscribers)}, page {page})", *rows])
 
     return await safe_execute_async(_get_list_subscribers_logic)  # type: ignore[no-any-return]
@@ -1267,9 +1300,9 @@ async def get_list_subscribers_tool(
 
 # Campaign Management Tools
 def _campaign_lists(campaign: dict[str, Any]) -> str:
-    """The list IDs. Listmonk keeps a deleted list by name, without its ID."""
+    """Listmonk keeps a deleted list by name, without its ID."""
     return ", ".join(
-        str(lst["id"]) if lst.get("id") else f"deleted list {lst.get('name')}"
+        f"{lst['id']} ({lst.get('name')})" if lst.get("id") else f"deleted list {lst.get('name')}"
         for lst in campaign.get("lists") or []
     )
 
@@ -1287,12 +1320,17 @@ async def _recipients(client: ListmonkClient, campaign: dict[str, Any]) -> str:
     if campaign.get("status") not in ("draft", "scheduled") or campaign.get("type") == "optin":
         return ""
     lines, total, known = [], 0, 0
+    # Asked for a single list, Listmonk answers with the numbers from before the last change.
+    try:
+        answer = (await client.get_lists()).get("data") or {}
+    except ListmonkAPIError:
+        answer = {}
+    lists = {lst.get("id"): lst for lst in answer.get("results") or []}
     for entry in campaign.get("lists") or []:
         if not entry.get("id"):
             continue
-        try:
-            lst = (await client.get_list(entry["id"])).get("data") or {}
-        except ListmonkAPIError:
+        lst = lists.get(entry["id"])
+        if lst is None:
             lines.append(f"- list {entry['id']} ({entry.get('name')}): not known, the list could not be read")
             continue
         counts = dict(lst.get("subscriber_statuses") or {})
@@ -1854,7 +1892,9 @@ async def create_template(
 
     Args:
         name: Template name
-        body: Template HTML body content
+        body: Template HTML body. A campaign template needs {{ template "content" . }}
+            once, where the campaign goes, and should have a link to
+            {{ UnsubscribeURL }}. {{ MessageURL }} is the page in the browser.
         type: Template type (campaign, tx)
         subject: Email subject; required for type tx
     """
