@@ -483,6 +483,15 @@ _ADD_NOTE = (
 _BULK_NOTE = "to Listmonk, which does not report unknown ones"
 
 
+def _one_of(*values: str) -> Any:
+    """Shows the allowed values; the tool itself also takes them in capitals."""
+    return Field(json_schema_extra={"enum": list(values)})
+
+
+_StatusName = Annotated[str, _one_of("enabled", "disabled", "blocklisted")]
+_ListAction = Annotated[str, _one_of("add", "remove", "unsubscribe")]
+_PatchAction = Annotated[str, _one_of("add", "remove", "unsubscribe", "blocklist", "enable")]
+
 _DISABLED_NOTE = "Disabled people still get campaigns; unsubscribe or blocklist them to stop those."
 
 
@@ -572,7 +581,7 @@ async def update_subscriber(
     subscriber_id: int,
     email: str | None = None,
     name: str | None = None,
-    status: str | None = None,
+    status: _StatusName | None = None,
     lists: list[int] | None = None,
     attributes: dict[str, Any] | None = None
 ) -> str:
@@ -624,7 +633,10 @@ async def update_subscriber(
             ) from None
 
         note = f". {_DISABLED_NOTE}" if normalized == "disabled" else ""
-        return f"Successfully updated subscriber {subscriber_id}{note}"
+        given = {"email": email, "name": name, "status": normalized, "lists": lists}
+        what = ", ".join(f"{key} {value}" for key, value in given.items() if value is not None)
+        what = f": {what}" if what else ""
+        return f"Successfully updated subscriber {subscriber_id}{what}{note}"
 
     return await safe_execute_async(_update_subscriber_logic)  # type: ignore[no-any-return]
 
@@ -648,7 +660,7 @@ async def remove_subscriber(subscriber_id: int) -> str:
 
 
 @mcp.tool(annotations=_OVERWRITE_TOOL)
-async def change_subscriber_status(subscriber_id: int, status: str) -> str:
+async def change_subscriber_status(subscriber_id: int, status: _StatusName) -> str:
     """
     Change subscriber status.
 
@@ -678,7 +690,7 @@ async def change_subscriber_status(subscriber_id: int, status: str) -> str:
 @mcp.tool(annotations=_OVERWRITE_TOOL)
 async def patch_subscriber(
     subscriber_id: int,
-    action: str,
+    action: _PatchAction,
     target_list_ids: list[int] | None = None,
     status: SubscriptionStatus | None = None,
 ) -> str:
@@ -690,8 +702,9 @@ async def patch_subscriber(
         action: One of "add", "remove", "unsubscribe" (lists) or "blocklist" / "enable" (status).
         target_list_ids: List IDs (for list-related actions).
         status: Subscription status for "add". Without it new entries are
-            unconfirmed and anyone who had unsubscribed stays unsubscribed. Pass
-            "confirmed" only if they asked to be added again.
+            unconfirmed, which is enough on a single opt-in list, and anyone who
+            had unsubscribed stays unsubscribed. Pass "confirmed" only if they
+            asked to be added again.
     """
     # Listmonk's PATCH /api/subscribers/:id has no "action": the old request
     # changed nothing and re-sent opt-in mail. Each action now goes to the
@@ -717,7 +730,8 @@ async def patch_subscriber(
                 f"unknown action {action!r}; use add, remove, unsubscribe, blocklist or enable"
             )
         note = f". {_ADD_NOTE}" if normalized == "add" and status is None else ""
-        return f"Successfully patched subscriber {label} (action={normalized}){note}"
+        where = f", lists {target_list_ids}" if normalized in ("add", "remove", "unsubscribe") else ""
+        return f"Successfully patched subscriber {label} (action={normalized}{where}){note}"
 
     return await safe_execute_async(_patch_logic)  # type: ignore[no-any-return]
 
@@ -759,19 +773,20 @@ async def blocklist_subscribers(subscriber_ids: list[int]) -> str:
 async def manage_subscriber_lists(
     subscriber_ids: list[int],
     target_list_ids: list[int],
-    action: str,
+    action: _ListAction,
     status: SubscriptionStatus | None = None,
 ) -> str:
     """
-    Bulk add / remove / unsubscribe subscribers from lists.
+    Add, remove or unsubscribe several subscribers at once; for one, use patch_subscriber.
 
     Args:
         subscriber_ids: Subscriber IDs to update.
         target_list_ids: Lists to operate on.
         action: One of "add", "remove", "unsubscribe".
         status: Subscription status for "add". Without it new entries are
-            unconfirmed and anyone who had unsubscribed stays unsubscribed. Pass
-            "confirmed" only if they asked to be added again.
+            unconfirmed, which is enough on a single opt-in list, and anyone who
+            had unsubscribed stays unsubscribed. Pass "confirmed" only if they
+            asked to be added again.
     """
     async def _manage_lists_logic() -> str:
         client = get_client()
@@ -1055,7 +1070,7 @@ async def search_subscribers(
     Find subscribers by part of their name or email address, on any list or none.
 
     Args:
-        text: Part of a name or address
+        text: Part of a name or address; "@" finds everybody
         page: Page number for pagination
         per_page: Number of subscribers per page
     """
@@ -1213,7 +1228,8 @@ async def get_list_subscribers_tool(
     """
     Get subscribers for a specific mailing list. "Status" is that of the person,
     "Subscription" that on this list. Unsubscribed and blocklisted people get no
-    campaigns; disabled people do.
+    campaigns; disabled people do. Unconfirmed people get them on a single
+    opt-in list, not on a double opt-in one.
 
     Args:
         list_id: ID of the mailing list
@@ -1251,6 +1267,14 @@ def _campaign_lists(campaign: dict[str, Any]) -> str:
     return ", ".join(
         str(lst["id"]) if lst.get("id") else f"deleted list {lst.get('name')}"
         for lst in campaign.get("lists") or []
+    )
+
+
+def _campaign_list_names(campaign: dict[str, Any]) -> str:
+    return ", ".join(
+        f"list {lst['id']} ({lst.get('name')})"
+        for lst in campaign.get("lists") or []
+        if lst.get("id")
     )
 
 
@@ -1353,6 +1377,14 @@ async def preview_existing_campaign(
         client = get_client()
         result = await client.get_campaign_preview(campaign_id)
         preview_html = result.get("text", "")
+        # The default root URL of Listmonk: such links work for nobody else.
+        local = re.search(r"https?://(?:localhost|127\.0\.0\.1)[:/]", preview_html)
+        warning = (
+            "\n**Warning:** links in this email point to this computer only (localhost), such as "
+            "the one to unsubscribe. Set the root URL in the Listmonk settings before sending.\n"
+            if local
+            else ""
+        )
 
         return f"""# Campaign Preview
 
@@ -1364,7 +1396,7 @@ async def preview_existing_campaign(
 ```
 
 *This is the rendered HTML content that will be sent to subscribers.*
-"""
+{warning}"""
 
     return await safe_execute_async(_preview_campaign_logic)  # type: ignore[no-any-return]
 
@@ -1381,7 +1413,7 @@ async def create_campaign(
     tags: list[str] | None = None
 ) -> str:
     """
-    Create a new email campaign.
+    Create an email campaign as a draft. Nothing is sent.
 
     Args:
         name: Campaign name
@@ -1390,8 +1422,8 @@ async def create_campaign(
         type: Campaign type (regular, optin)
         content_type: Content type
         body: Campaign content body
-        template_id: Template of type campaign (optional). For content_type
-            visual it must be of type campaign_visual, with no body: its content
+        template_id: Template of type campaign. Without it the default one.
+            For content_type visual it must be of type campaign_visual, with no body: its content
             is copied into the campaign.
         tags: Campaign tags
     """
@@ -1410,7 +1442,10 @@ async def create_campaign(
 
         campaign_data = result.get("data", {})
         campaign_id = campaign_data.get("id", "unknown")
-        return f"Successfully created campaign '{name}' (ID: {campaign_id})"
+        return (
+            f"Successfully created campaign '{name}' (ID: {campaign_id}) as a draft for "
+            f"{_campaign_list_names(campaign_data) or lists}; nothing was sent"
+        )
 
     return await safe_execute_async(_create_campaign_logic)  # type: ignore[no-any-return]
 

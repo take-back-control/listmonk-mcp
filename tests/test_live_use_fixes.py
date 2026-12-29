@@ -45,6 +45,7 @@ class Listmonk:
             "template_id": 1, "lists": [{"id": 3, "name": "Harbour News"}], "body": "<p>Hi</p>"}
         self.writes: list[tuple[str, str, Any]] = []
         self.preview_error = ""
+        self.preview = "<p>Hi</p>"
         self.people = [ADA, PLUS]
         self.queries: list[dict[str, str]] = []
 
@@ -76,7 +77,7 @@ class Listmonk:
             case ["campaigns", "9", "preview"] if self.preview_error:
                 return self.no(400, self.preview_error)
             case ["campaigns", "9", "preview"]:
-                return httpx.Response(200, text="<p>Hi</p>")
+                return httpx.Response(200, text=self.preview)
             case ["campaigns", "9"]:
                 return self.ok(self.campaign)
             case ["campaigns"]:
@@ -176,6 +177,28 @@ class TestPeople:
         listmonk.writes.clear()
         assert "use enabled, disabled or blocklisted" in await _refused(
             listmonk, "update_subscriber", subscriber_id=7, name="Ada", status="blocked")
+
+    async def test_a_change_says_what_it_did(self, listmonk: Listmonk) -> None:
+        text = await _call("update_subscriber", subscriber_id=7, email="ada@kanjo.sg")
+        assert text == "Successfully updated subscriber 7: email ada@kanjo.sg"
+        text = await _call("patch_subscriber", subscriber_id=7, action="add", target_list_ids=[3])
+        assert "(action=add, lists [3])" in text
+
+    async def test_a_new_campaign_is_called_a_draft(self, listmonk: Listmonk) -> None:
+        text = await _call("create_campaign", name="Draft", subject="S", lists=[3], body="Hi")
+        assert "as a draft for list 3 (Harbour News); nothing was sent" in text
+
+    async def test_a_preview_warns_of_links_to_this_computer(self, listmonk: Listmonk) -> None:
+        assert "Warning" not in await _call("preview_existing_campaign", campaign_id=9)
+        listmonk.preview = '<a href="http://localhost:9000/subscription/x">Unsubscribe</a>'
+        text = await _call("preview_existing_campaign", campaign_id=9)
+        assert "root URL in the Listmonk settings" in text
+
+    def test_the_allowed_values_are_in_the_schema(self) -> None:
+        tools = {tool.name: tool.parameters for tool in server.mcp._tool_manager.list_tools()}
+        action = tools["manage_subscriber_lists"]["properties"]["action"]
+        assert action["enum"] == ["add", "remove", "unsubscribe"]
+        assert "blocklisted" in json.dumps(tools["update_subscriber"]["properties"]["status"])
 
     async def test_a_bounce_names_the_person(self, listmonk: Listmonk) -> None:
         assert "sub 7 (ada.okafor@kanjo.sg)" in await _call("list_bounces")
