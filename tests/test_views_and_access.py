@@ -11,12 +11,11 @@ from typing import Any
 import pytest
 from mcp.server import FastMCP
 from mcp.shared.memory import create_connected_server_and_client_session
-from pydantic import ValidationError
 from starlette.testclient import TestClient
 from typer.testing import CliRunner
 
 from listmonk_mcp import auth, server, start_page, views
-from listmonk_mcp.config import Config
+from listmonk_mcp.config import KNOWN_SETTINGS, Config, unknown_settings
 from listmonk_mcp.tool_access import ToolAccess, reads
 
 ALL = server.mcp._tool_manager._tools
@@ -62,7 +61,7 @@ class TestSwitches:
 
     def test_a_wrong_value_stops_the_start(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("LISTMONK_MCP_READ_ONLY", "maybe")
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValueError, match="LISTMONK_MCP_READ_ONLY: Input should be"):
             server.create_http_server()
 
     async def test_a_switched_off_tool_is_unlisted_and_refused(
@@ -211,11 +210,63 @@ class TestCheckConfig:
         assert result.exit_code == 1
         assert auth.ENV_TOKEN_SHA256 in result.output
 
+    @pytest.mark.parametrize("host", ["https://lm.example.org", "lm.example.org/mcp"])
+    def test_an_address_is_not_a_host_name(self, host: str) -> None:
+        env = {**self.ENV, auth.ENV_TOKEN_SHA256: "0" * 64, server.ENV_ALLOWED_HOSTS: host}
+        args = ["--check-config", "--transport", "streamable-http"]
+        result = CliRunner().invoke(server.cli_app, args, env=env)
+        assert result.exit_code == 1
+        assert "host names without https:// or a path" in result.output
+
+    def test_wrong_settings_are_named_as_variables(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        for name in self.ENV:
+            monkeypatch.delenv(name, raising=False)
+        env = {"LISTMONK_MCP_URL": "SENTINEL", "LISTMONK_MCP_USERNAME": "u",
+               "LISTMONK_MCP_TIMEOUT": "SENTINEL"}
+        result = CliRunner().invoke(server.cli_app, ["--check-config"], env=env)
+        assert result.exit_code == 1
+        assert "LISTMONK_MCP_PASSWORD is required but not set\n" in result.output
+        assert "LISTMONK_MCP_URL: URL must start with http:// or https://\n" in result.output
+        assert "LISTMONK_MCP_TIMEOUT: Input should be a valid integer" in result.output
+        assert "pydantic" not in result.output
+        assert "SENTINEL" not in result.output
+
+    def test_a_misspelled_setting_is_named_without_its_value(self) -> None:
+        env = {**self.ENV, "LISTMONK_MCP_READONLY": "SENTINEL-VALUE"}
+        result = CliRunner().invoke(server.cli_app, ["--check-config"], env=env)
+        assert result.exit_code == 0, result.output
+        assert result.output.startswith(
+            "Settings are valid.\nUnknown setting, ignored: LISTMONK_MCP_READONLY\n")
+        assert result.output.count("Unknown setting") == 1
+        assert "SENTINEL" not in result.output
+
+    def test_a_misspelled_setting_in_the_env_file_is_named(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        Path(".env").write_text("LISTMONK_MCP_READONLY=SENTINEL\nOTHER=1\n")
+        result = CliRunner().invoke(server.cli_app, ["--check-config"], env=self.ENV)
+        assert "ignored: LISTMONK_MCP_READONLY\n" in result.output, result.output
+        assert result.output.count("Unknown setting") == 1
+        assert "SENTINEL" not in result.output
+
+    def test_what_kubernetes_adds_is_not_called_unknown(self) -> None:
+        names = ["SERVICE_HOST", "SERVICE_PORT", "PORT_80_TCP", "READONLY"]
+        unknown = unknown_settings(f"LISTMONK_MCP_{name}" for name in names)
+        assert unknown == ["LISTMONK_MCP_READONLY"]
+        assert unknown_settings(["LISTMONK_MCP_PORT_X"]) == ["LISTMONK_MCP_PORT_X"]
+
+    def test_every_setting_in_the_example_is_known(self) -> None:
+        text = (ROOT / ".env.example").read_text()
+        names = set(re.findall(r"^(?:# )?(LISTMONK_MCP_\w+)=", text, re.MULTILINE))
+        assert names and names <= KNOWN_SETTINGS
+
 
 def test_every_setting_is_documented() -> None:
     source = "".join(p.read_text() for p in (ROOT / "src").rglob("*.py"))
     names = set(re.findall(r'"(LISTMONK_MCP_[A-Z0-9_]+)"', source))
     names |= {f"LISTMONK_MCP_{f.upper()}" for m in (Config, ToolAccess) for f in m.model_fields}
+    assert names == KNOWN_SETTINGS
     names -= {server.ENV_BUILD_REVISION}
     readme = (ROOT / "README.md").read_text()
     missing = sorted(name for name in names if f"| `{name}` |" not in readme)

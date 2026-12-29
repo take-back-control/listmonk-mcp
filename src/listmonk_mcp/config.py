@@ -1,9 +1,15 @@
 """Configuration management for Listmonk MCP server using pydantic-settings."""
 
+from collections.abc import Iterable
+from typing import TypeVar
 from urllib.parse import urlsplit, urlunsplit
 
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+Settings = TypeVar("Settings", bound=BaseSettings)
+
+ENV_PREFIX = "LISTMONK_MCP_"
 
 
 class Config(BaseSettings):
@@ -34,7 +40,7 @@ class Config(BaseSettings):
     )
 
     model_config = SettingsConfigDict(
-        env_prefix='LISTMONK_MCP_',
+        env_prefix=ENV_PREFIX,
         env_file='.env',
         env_file_encoding='utf-8',
         case_sensitive=False,
@@ -101,6 +107,53 @@ class Config(BaseSettings):
         return frozenset(a.strip().lower() for a in self.test_recipients.split(",") if a.strip())
 
 
+# Every variable this server reads: the fields above and in tool_access, and
+# what auth, server and transport read themselves.
+KNOWN_SETTINGS = frozenset(
+    {f"{ENV_PREFIX}{field.upper()}" for field in Config.model_fields}
+    | {
+        "LISTMONK_MCP_ALLOWED_HOSTS",
+        "LISTMONK_MCP_AUTH_TOKEN_SHA256",
+        "LISTMONK_MCP_BIND_ADDR",
+        "LISTMONK_MCP_BUILD_REVISION",
+        "LISTMONK_MCP_DISABLED_TOOLS",
+        "LISTMONK_MCP_METRICS_BIND_ADDR",
+        "LISTMONK_MCP_READ_ONLY",
+        "LISTMONK_MCP_SEND_TOKEN_SHA256",
+        "LISTMONK_MCP_TOOLS",
+        "LISTMONK_MCP_TRANSPORT",
+    }
+)
+
+
+def unknown_settings(names: Iterable[str]) -> list[str]:
+    """The variables with this server's prefix that it does not read."""
+    unknown = {
+        name for name in names
+        if name.startswith(ENV_PREFIX) and name.upper() not in KNOWN_SETTINGS
+    }
+    # Kubernetes adds these where a Service has the name of this server.
+    if f"{ENV_PREFIX}SERVICE_HOST" in unknown:
+        added = (f"{ENV_PREFIX}SERVICE_", f"{ENV_PREFIX}PORT")
+        unknown = {name for name in unknown if not name.startswith(added)}
+    return sorted(unknown)
+
+
+def read_settings(kind: type[Settings]) -> Settings:
+    """Read settings; an error names the variables, never their values."""
+    try:
+        return kind()
+    except ValidationError as e:
+        lines = []
+        for error in e.errors(include_url=False, include_input=False):
+            name = ENV_PREFIX + "_".join(str(part) for part in error["loc"]).upper()
+            if error["type"] == "missing":
+                lines.append(f"{name} is required but not set")
+            else:
+                lines.append(f"{name}: {error['msg'].removeprefix('Value error, ')}")
+        raise ValueError("\n".join(lines)) from None
+
+
 # Global configuration instance
 _config: Config | None = None
 
@@ -108,7 +161,7 @@ _config: Config | None = None
 def load_config() -> Config:
     """Load configuration from environment variables and an optional .env file."""
     global _config
-    _config = Config()  # type: ignore[call-arg]
+    _config = read_settings(Config)
     return _config
 
 

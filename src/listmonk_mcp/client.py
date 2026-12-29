@@ -30,6 +30,7 @@ class ListmonkAPIError(Exception):
 
 
 _AGAIN = "Try again in a few minutes."
+_AGAIN_SOON = "Try again in a minute."
 _MAYBE_DONE = "Listmonk may have applied the change; check before repeating it."
 
 
@@ -49,7 +50,7 @@ def _status_text(status: int) -> str:
     if status == 413:
         return "This is too large for Listmonk or the proxy before it (HTTP 413)."
     if status == 429:
-        return "Listmonk gets too many requests (HTTP 429). Try again in a minute."
+        return f"Listmonk gets too many requests (HTTP 429). {_AGAIN_SOON}"
     if status in (502, 503, 504):
         return f"Listmonk is not available right now (HTTP {status}). {_AGAIN}"
     return f"Listmonk returned HTTP {status}"
@@ -57,6 +58,10 @@ def _status_text(status: int) -> str:
 
 class ListmonkServerError(ListmonkAPIError):
     """A failure inside Listmonk, whose detail is withheld."""
+
+
+class PartialChange(ListmonkAPIError):
+    """A later request failed after an earlier one had changed something."""
 
 
 class SubscriberNotFound(ListmonkAPIError):
@@ -545,8 +550,11 @@ class ListmonkClient:
             raise RequestValidationError(f"invalid subscription status {subscription_status!r}")
         return await self.manage_subscriber_lists(subscriber_ids, list_ids, "add", subscription_status)
 
-    async def set_subscriber_lists(self, subscriber_id: int, list_ids: list[int]) -> None:
+    async def set_subscriber_lists(self, subscriber_id: int, list_ids: list[int]) -> bool:
         """Make the subscriber's visible lists exactly ``list_ids``.
+
+        Returns whether anything was changed. Raises PartialChange when lists
+        were added but the others could not be removed.
 
         New subscriptions are added ``unconfirmed`` and existing ones keep
         their status. Lists this credential cannot see are not touched (Listmonk
@@ -560,7 +568,13 @@ class ListmonkClient:
         if to_add:
             await self.add_subscriptions([subscriber_id], to_add, "unconfirmed")
         if to_remove:
-            await self.manage_subscriber_lists([subscriber_id], to_remove, "remove")
+            try:
+                await self.manage_subscriber_lists([subscriber_id], to_remove, "remove")
+            except ListmonkAPIError as e:
+                if not to_add:
+                    raise
+                raise PartialChange(str(e)) from None
+        return bool(to_add or to_remove)
 
     async def update_subscriber(
         self,
@@ -954,18 +968,27 @@ class ListmonkClient:
             camp = (await self.get_campaign(campaign_id)).get("data") or {}
             approve(camp)
             await self._check_placeholders(campaign_id)
-            if camp.get("send_at"):
+            had_date = bool(camp.get("send_at"))
+            if had_date:
                 update = {**self._saved_campaign_fields(camp), "send_at": None}
                 await self._request("PUT", f"/api/campaigns/{campaign_id}", json_data=update)
-            result = await self._request(
-                "PUT", f"/api/campaigns/{campaign_id}/status", json_data={"status": "running"}
-            )
+            try:
+                result = await self._set_campaign_status(campaign_id, "running")
+            except ListmonkAPIError as e:
+                if not had_date:
+                    raise
+                raise ListmonkAPIError(
+                    f"{str(e).rstrip('.')}. The saved send date of campaign {campaign_id} "
+                    "was already cleared."
+                ) from None
             try:
                 stored = (await self.get_campaign(campaign_id)).get("data") or {}
             except ListmonkAPIError as e:
+                # Only the cause: a repeated call could resume a paused campaign.
+                cause = str(e).replace(f" {_AGAIN}", "").replace(f" {_AGAIN_SOON}", "")
                 raise ListmonkAPIError(
                     f"Listmonk accepted the start of campaign {campaign_id}, but its status "
-                    f"could not be read back ({e}). Check it before repeating the call."
+                    f"could not be read back ({cause.rstrip('.')}). Check it before repeating the call."
                 ) from None
         if stored.get("status") == "scheduled":
             raise ListmonkAPIError(
@@ -999,9 +1022,13 @@ class ListmonkClient:
             await self._check_placeholders(campaign_id)
             update = {**self._saved_campaign_fields(camp), "send_at": send_at}
             await self._request("PUT", f"/api/campaigns/{campaign_id}", json_data=update)
-            return await self._request(
-                "PUT", f"/api/campaigns/{campaign_id}/status", json_data={"status": "scheduled"}
-            )
+            try:
+                return await self._set_campaign_status(campaign_id, "scheduled")
+            except ListmonkAPIError as e:
+                raise ListmonkAPIError(
+                    f"{str(e).rstrip('.')}. The new send date of campaign {campaign_id} "
+                    "was already saved."
+                ) from None
 
     async def get_campaign_preview(self, campaign_id: int) -> dict[str, Any]:
         """Get the campaign preview, an HTML page returned under "text"."""

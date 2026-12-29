@@ -468,3 +468,46 @@ def test_a_send_date_needs_a_time_zone(given: str, sent: str | None) -> None:
             _moment("send_at", given, "")
     else:
         assert _moment("send_at", given, "") == sent
+
+
+@pytest.mark.parametrize(("failure", "cause"), [
+    (httpx.ReadTimeout("slow"), "(Listmonk did not answer in time)"),
+    (httpx.Response(429), "(Listmonk gets too many requests (HTTP 429))"),
+    (httpx.Response(503), "(Listmonk is not available right now (HTTP 503). (ref "),
+])
+async def test_an_accepted_start_is_not_followed_by_try_again(
+    listmonk: Listmonk, failure: Any, cause: str
+) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        if not listmonk.writes:
+            return listmonk(request)
+        if isinstance(failure, Exception):
+            raise failure
+        return failure  # type: ignore[no-any-return]
+
+    client = server.get_client()
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    with pytest.raises(ListmonkAPIError) as caught:
+        await client.send_campaign(9)
+    assert cause in str(caught.value)
+    assert "Check it before repeating the call." in str(caught.value)
+    assert "Try again" not in str(caught.value)
+
+
+@pytest.mark.parametrize(("saved", "start", "note"), [
+    (None, lambda c: c.schedule_campaign(9, "2030-01-01T10:00:00Z"),
+     "The new send date of campaign 9 was already saved."),
+    ("2030-06-01T10:00:00Z", lambda c: c.send_campaign(9),
+     "The saved send date of campaign 9 was already cleared."),
+    (None, lambda c: c.send_campaign(9), None),
+], ids=["schedule", "send", "send without a date"])
+async def test_a_failed_start_names_the_changed_date(
+    listmonk: Listmonk, saved: str | None, start: Any, note: str | None
+) -> None:
+    listmonk.campaign["send_at"] = saved
+    client = server.get_client()
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda r: httpx.Response(503) if r.url.path.endswith("/status") else listmonk(r)))
+    with pytest.raises(ListmonkAPIError, match="HTTP 503") as caught:
+        await start(client)
+    assert str(caught.value).endswith(note) if note else "send date" not in str(caught.value)

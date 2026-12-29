@@ -14,6 +14,7 @@ from importlib.metadata import version as package_version
 from typing import Annotated, Any, Literal
 
 import typer
+from dotenv import dotenv_values
 from mcp.server import FastMCP
 from mcp.server.fastmcp import Context
 from mcp.server.fastmcp.exceptions import ToolError
@@ -29,8 +30,21 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from . import auth, metrics, send_gate, start_page, transport, views
-from .client import ListmonkAPIError, ListmonkClient, SubscriberNotFound, create_client
-from .config import Config, load_config, validate_config, without_login
+from .client import (
+    ListmonkAPIError,
+    ListmonkClient,
+    PartialChange,
+    SubscriberNotFound,
+    create_client,
+)
+from .config import (
+    Config,
+    load_config,
+    read_settings,
+    unknown_settings,
+    validate_config,
+    without_login,
+)
 from .exceptions import safe_execute_async
 from .tool_access import ToolAccess, reads
 
@@ -267,7 +281,7 @@ def _slim(schema: Any, names: bool = False) -> Any:
 
 def _copy_tools(target: FastMCP) -> None:
     """Copy the offered tools from the module-level decorator server onto ``target``."""
-    for name, tool in ToolAccess().choose(mcp._tool_manager._tools).items():
+    for name, tool in read_settings(ToolAccess).choose(mcp._tool_manager._tools).items():
         # An unknown argument is an error, not dropped behind a "Successfully".
         arguments = tool.fn_metadata.arg_model
         arguments.model_config["extra"] = "forbid"
@@ -300,7 +314,7 @@ def _max_request_body_size() -> int:
     """Room for the largest upload as base64, line breaks and envelope included."""
     try:
         limit = load_config().max_upload_bytes
-    except ValidationError:
+    except ValueError:
         # The lifespan reports a bad configuration and stops the start.
         return DEFAULT_MAX_REQUEST_BODY_SIZE
     if limit is None:
@@ -349,6 +363,11 @@ def transport_security_from_env(env: dict[str, str] | None = None) -> TransportS
     """
     source = os.environ if env is None else env
     hosts = [h.strip().lower() for h in source.get(ENV_ALLOWED_HOSTS, "").split(",") if h.strip()]
+    if wrong := next((h for h in hosts if "/" in h), None):
+        raise ValueError(
+            f"{ENV_ALLOWED_HOSTS} takes host names without https:// or a path, such as "
+            f"listmonk-mcp.example.org, not {wrong}"
+        )
     hosts += list(_LOOPBACK_HOSTS)
     return TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
@@ -587,12 +606,11 @@ async def update_subscriber(
             )
         try:
             if lists is not None:
-                await client.set_subscriber_lists(subscriber_id, lists)
-                changed = True
+                changed = await client.set_subscriber_lists(subscriber_id, lists) or changed
             if blocklist:
                 await client.blocklist_subscriber(subscriber_id)
         except ListmonkAPIError as e:
-            if not changed:
+            if not changed and not isinstance(e, PartialChange):
                 raise
             raise ToolError(
                 f"Only a part of subscriber {subscriber_id} was changed: {e} "
@@ -2218,10 +2236,11 @@ def _check_config(selected: str) -> None:
     try:
         config = load_config()
         validate_config()
-        tools = ToolAccess().choose(mcp._tool_manager._tools)
+        tools = read_settings(ToolAccess).choose(mcp._tool_manager._tools)
         settings = None if selected == "stdio" else auth.settings_from_env()
         if settings is not None:
             transport.bind_addrs_from_env()
+            transport_security_from_env()
         # The values in .env.example.
         examples = {
             "LISTMONK_MCP_URL": config.url.rstrip("/") == "https://listmonk.example.org",
@@ -2234,6 +2253,8 @@ def _check_config(selected: str) -> None:
         typer.echo(f"Error: {e}", err=True)
         raise typer.Exit(1) from None
     typer.echo("Settings are valid.")
+    for name in unknown_settings({*os.environ, *dotenv_values(".env")}):
+        typer.echo(f"Unknown setting, ignored: {name}")
     typer.echo(f"Address:    {'stdio' if settings is None else start_page.address()}")
     typer.echo(f"Listmonk:   {without_login(config.url)}")
     can_send = (

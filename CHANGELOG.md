@@ -13,12 +13,14 @@ public release; its changes are relative to 0.4.1.
 ### Changed
 
 - When a campaign is already running, `send_campaign` says so; before, it only said that nothing was sent.
-- `update_subscriber` says when only a part was changed. After a change with an unknown outcome the error only says to check first; before, it also said to try again.
+- `update_subscriber` says when only a part was changed, also when a list was added but another could not be removed. After a change with an unknown outcome the error only says to check first; before, it also said to try again.
 - When Listmonk cannot be reached at the start, the log names the reason in one line instead of 170.
 - Errors say what is wrong with Listmonk and what to do: too many requests, not available, unreachable, no answer in time. Before, most named only the technical cause.
 - A read that got no answer in time is not repeated, so the error comes after 30 seconds instead of two minutes.
 - The start page and the README name the current menus of Claude.
 - `--check-config` names the variables that still hold the value from `.env.example`. Before, it called them valid.
+- `--check-config` names each variable that starts with `LISTMONK_MCP_` and is not a setting, such as a misspelled one.
+- A missing or wrong setting is reported with the name of its variable, such as `LISTMONK_MCP_URL is required but not set`.
 - `send_campaign`, `schedule_campaign`, `test_campaign` and `change_campaign_status` refuse a campaign when Listmonk's preview finds a placeholder it does not know. Before, such a campaign ended as finished without a single email. The preview does not find every fault; a test mail goes to a real subscriber and shows more.
 - `delete_template` is refused while a scheduled, running or paused campaign uses the template, and names the drafts that change.
 - `get_mailing_lists` shows how many people are confirmed, unconfirmed and unsubscribed.
@@ -36,6 +38,9 @@ public release; its changes are relative to 0.4.1.
 - The cleanup tools name the types they take and ask for a missing time zone, and deleting an unknown media file says so. Before, the answers were "Invalid data" and an HTTP 500.
 - `get_settings` prints JSON, so that a value can be passed to `update_setting` as shown.
 - `add_subscriber` for an address that is there already names the tools that add it to a list.
+- An address such as `https://listmonk-mcp.example.org` in `LISTMONK_MCP_ALLOWED_HOSTS` is an error at the start and in `--check-config`. Before, it was accepted and every request got HTTP 421.
+- When `send_campaign` or `schedule_campaign` fails after the send date was cleared or saved, the error says so.
+- When Listmonk accepted the start of a campaign but its status could not be read, the error only says to check it first, not to try again.
 
 ## [0.8.0] - 2026-12-28
 

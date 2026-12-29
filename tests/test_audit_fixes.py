@@ -105,6 +105,26 @@ class TestNoTracebackLeak:
         assert "Try again" not in text
         assert "IDs exist" not in text
 
+    @pytest.mark.parametrize(("lists", "status", "partial"), [
+        ([2], None, True),  # list 2 is added, list 1 cannot be removed
+        ([], None, False),  # the only change fails
+        ([1], "blocklisted", False),  # the lists are right already
+    ])
+    async def test_a_part_is_reported_only_when_something_was_changed(
+        self, real_client: ListmonkClient, lists: list[int], status: str | None, partial: bool
+    ) -> None:
+        def answer(request: httpx.Request) -> httpx.Response:
+            if request.method == "GET":
+                return httpx.Response(200, json={"data": {"id": 7, "lists": [{"id": 1}]}})
+            return httpx.Response(200 if b'"add"' in request.content else 503, json={"data": True})
+
+        real_client._client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        with pytest.raises(ToolError) as caught:
+            await server.mcp.call_tool(
+                "update_subscriber", {"subscriber_id": 7, "lists": lists, "status": status})
+        assert ("Only a part of subscriber 7 was changed" in str(caught.value)) is partial
+        assert "HTTP 503" in str(caught.value)
+
     async def test_a_subscriber_left_without_lists_is_an_error(
         self, real_client: ListmonkClient, httpx_mock: HTTPXMock
     ) -> None:
