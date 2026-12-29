@@ -68,6 +68,8 @@ class Listmonk:
                 # Listmonk reads it as a regular expression: name ~* $3 OR email ~* $3.
                 pattern = re.compile(request.url.params.get("search", ""), re.IGNORECASE)
                 rows = [p for p in self.people if pattern.search(f"{p['name']}\n{p['email']}")]
+                if int(request.url.params.get("page", 1)) > 2:
+                    rows = []
                 return self.ok({"results": rows, "total": len(rows)})
             case ["subscribers", "7"]:
                 return self.ok(ADA)
@@ -653,15 +655,33 @@ async def test_a_small_campaign_counts_everybody_once() -> None:
 
     people = {
         3: [person(1, l3="unconfirmed", l4="confirmed"), person(2, "blocklisted", l3="confirmed")],
-        4: [person(1, l3="unconfirmed", l4="confirmed"), person(5, l4="unconfirmed")],
+        4: [person(1, l3="unconfirmed", l4="confirmed"), person(5, l4="unconfirmed"), person(6, l4="confirmed")],
     }
+    lists = [
+        {"id": 3, "name": "Tea", "optin": "single", "subscriber_statuses": {"unconfirmed": 1}},
+        {"id": 4, "name": "Rye", "optin": "double", "subscriber_statuses": {"confirmed": 2, "unconfirmed": 1}},
+    ]
 
     class Client:
-        async def get_list_subscribers(self, list_id: int, page: int, per_page: int) -> dict[str, object]:
-            return {"data": {"results": people[list_id]}}
+        async def get_lists(self) -> dict[str, object]:
+            return {"data": {"results": lists}}
 
-    count = server._count_people
-    asked = {3: ({"unsubscribed"}, 2), 4: ({"unsubscribed", "unconfirmed"}, 2)}
-    assert await count(Client(), asked) == 1  # type: ignore[arg-type]
-    asked[4] = (set(), 3)
-    assert await count(Client(), asked) is None  # type: ignore[arg-type]
+        async def get_list_subscribers(self, list_id: int, page: int, per_page: int) -> dict[str, object]:
+            # A server that gives fewer rows than asked.
+            return {"data": {"results": people[list_id][(page - 1) * 100 : page * 100]}}
+
+    async def recipients() -> str:
+        campaign = {"status": "draft", "lists": [{"id": 3, "name": "Tea"}, {"id": 4, "name": "Rye"}]}
+        return await server._recipients(Client(), campaign)  # type: ignore[arg-type]
+
+    assert await recipients() == (
+        "Would go to: 2 people, each once.\n"
+        "- list 3 (Tea): 1, without 1 blocklisted\n"
+        "- list 4 (Rye): 2, without 1 unconfirmed"
+    )
+    people[3] = [person(n, l3="confirmed") for n in range(300)]
+    assert "Would go to: 300 people" in await recipients()
+    people[3] = [person(n, l3="confirmed") for n in range(3000)]
+    assert "Would go to: not known" in await recipients() and "(Tea): more than 1000 on it" in await recipients()
+    people[3] = []
+    assert "Would go to: at most 3." in await recipients()

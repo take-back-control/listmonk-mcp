@@ -1308,7 +1308,7 @@ async def get_mailing_lists() -> str:
     Get all mailing lists.
 
     Returns their IDs, names, subscriber counts, types, opt-in, status, tags and creation dates.
-    The count includes people who unsubscribed; they get no campaigns. On a
+    The count includes people who unsubscribed or are blocklisted; they get no campaigns. On a
     double opt-in list only confirmed people do.
     """
     async def _get_lists_logic() -> str:
@@ -1486,28 +1486,30 @@ def _campaign_list_names(campaign: dict[str, Any]) -> str:
     )
 
 
-async def _count_people(client: ListmonkClient, lists: dict[int, tuple[set[str], int]]) -> int | None:
-    """Everybody once, without the blocklisted. `lists` says which subscriptions get
-    nothing, and how many people Listmonk counts on the list."""
-    people = set()
-    try:
-        for list_id, (out, counted) in lists.items():
-            read = 0
-            for page in range(1, 4):
-                answer = await client.get_list_subscribers(list_id=list_id, page=page, per_page=500)
-                rows = (answer.get("data") or {}).get("results") or []
-                read += len(rows)
-                for person in rows:
-                    on = {e.get("subscription_status") for e in person.get("lists") or [] if e.get("id") == list_id}
-                    if person.get("status") != "blocklisted" and on and not on & out:
-                        people.add(person.get("id"))
-                if len(rows) < 500:
-                    break
-            if read < counted:  # Some are hidden from this API user.
-                return None
-    except ListmonkAPIError:
-        return None
-    return len(people)
+_COUNTED_PEOPLE = 1000
+
+
+async def _read_people(client: ListmonkClient, list_id: int, out: list[str]) -> tuple[set[int], Counter[str], int]:
+    """Who on the list gets a campaign, how many do not and why, and how many were read.
+    `out` says which subscriptions get nothing. Listmonk's own counts can be hours old."""
+    people: set[int] = set()
+    left: Counter[str] = Counter()
+    read = page = 0
+    while read <= _COUNTED_PEOPLE:
+        page += 1
+        answer = await client.get_list_subscribers(list_id=list_id, page=page, per_page=500)
+        rows = (answer.get("data") or {}).get("results") or []
+        if not rows:
+            break
+        read += len(rows)
+        for person in rows:
+            on = next((e.get("subscription_status") for e in person.get("lists") or [] if e.get("id") == list_id), "")
+            why = "blocklisted" if person.get("status") == "blocklisted" else on if on in out else ""
+            if why:
+                left[why] += 1
+            else:
+                people.add(person["id"])
+    return people, left, read
 
 
 async def _recipients(client: ListmonkClient, campaign: dict[str, Any]) -> str:
@@ -1515,7 +1517,8 @@ async def _recipients(client: ListmonkClient, campaign: dict[str, Any]) -> str:
     if campaign.get("status") not in ("draft", "scheduled") or campaign.get("type") == "optin":
         return ""
     lines, total, known = [], 0, 0
-    asked: dict[int, tuple[set[str], int]] = {}
+    everybody: set[int] = set()
+    exact, read = True, 0
     # Asked for a single list, Listmonk answers with the numbers from before the last change.
     try:
         answer = (await client.get_lists()).get("data") or {}
@@ -1531,9 +1534,25 @@ async def _recipients(client: ListmonkClient, campaign: dict[str, Any]) -> str:
             continue
         counts = dict(lst.get("subscriber_statuses") or {})
         out = ["unsubscribed"] + (["unconfirmed"] if lst.get("optin") == "double" else [])
+        counted = sum(counts.values())
         left = {status: counts.pop(status) for status in out if counts.get(status)}
         reached = sum(counts.values())
-        asked[entry["id"]] = (set(out), reached + sum(left.values()))
+        exact = exact and read + counted <= _COUNTED_PEOPLE
+        if exact:
+            try:
+                people, found, here = await _read_people(client, entry["id"], out)
+            except ListmonkAPIError:
+                here, exact = 0, False
+            read += here
+            if here > _COUNTED_PEOPLE:
+                exact = False
+                lines.append(f"- list {lst.get('id')} ({lst.get('name')}): more than {_COUNTED_PEOPLE} on it")
+                continue
+            # Fewer than Listmonk counts: some are hidden from this API user.
+            exact = exact and here >= counted
+            if exact:
+                everybody |= people
+                left, reached = dict(found), len(people)
         why = ", ".join(f"{number} {status}" for status, number in left.items())
         lines.append(
             f"- list {lst.get('id')} ({lst.get('name')}): {reached}" + (f", without {why}" if why else "")
@@ -1541,10 +1560,9 @@ async def _recipients(client: ListmonkClient, campaign: dict[str, Any]) -> str:
         total, known = total + reached, known + 1
     if not lines:
         return "Would go to: nobody, it has no list"
-    if known == len(lines) and sum(counted for _, counted in asked.values()) <= 1000:
-        exact = await _count_people(client, asked)
-        if exact is not None:
-            return "\n".join([f"Would go to: {exact} people, each once, without the blocklisted.", *lines])
+    if exact and known == len(lines):
+        each = ", each once" if known > 1 else ""
+        return "\n".join([f"Would go to: {len(everybody)} people{each}.", *lines])
     several = " People on several lists get it once." if known > 1 else ""
     most = f"at most {total}" if known == len(lines) else "not known"
     return "\n".join([f"Would go to: {most}. Blocklisted people get nothing.{several}", *lines])

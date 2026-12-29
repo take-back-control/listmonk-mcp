@@ -245,18 +245,27 @@ def _names_this(clause: list[str], direct: bool) -> bool:
     return False
 
 
+_ATTACHED = {"attached", "angehangten", "angehangte", "beigefugten", "folgenden"}
+_ARTICLES = {"the", "your", "den", "die", "das", "ihr", "ihre", "ihren", "dein", "deine", "deinen"}
+
+
 def _reads_place(clause: list[str]) -> bool:
     """ "reading the calendar", "die den Kalender lesen", not "with access to the
     calendar" and not "reading group"."""
     verb_last = clause != [] and _reads(clause[-1])
     if verb_last:
         clause = clause[:-1]
-    return (
-        len(clause) > 1
-        and clause[-2] in {"the", "den", "die", "das"}
-        and clause[-1] in _PLACES
-        and (verb_last or len(clause) == 2 or _reads(clause[-3]))
-    )
+    place = ""
+    while clause and clause[-1] in _PLACES:
+        place = clause[-1]
+        clause = clause[:-1]
+    if clause and clause[-1] in _ATTACHED:
+        clause = clause[:-1]
+    if clause and clause[-1] in _ARTICLES:
+        clause = clause[:-1]
+    elif place != "folgendes":
+        return False
+    return place != "" and (verb_last or not clause or _reads(clause[-1]))
 
 
 def _is_ai(note: str, rest: list[str]) -> bool:
