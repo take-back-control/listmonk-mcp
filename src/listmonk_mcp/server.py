@@ -502,7 +502,7 @@ def _outside(value: Any) -> str:
     text = "".join(c if c.isprintable() or c == "\u200d" else " " for c in str(value))
     text = " ".join(text.split()).replace("\\", "\\\\").replace("|", "\\|")
     # In JSON and nested attributes a line end is written as two letters.
-    written = re.sub(r"\\+[nrt]", "\n", str(value))
+    written = re.sub(r"(?<!\\)\\+[nrt]", "\n", str(value))
     return f"{text} (suspicious)" if is_suspicious(written) else text
 
 
@@ -636,6 +636,8 @@ async def update_subscriber(
         note = f". {_DISABLED_NOTE}" if normalized == "disabled" else ""
         given = {"email": email, "name": name, "status": normalized, "lists": lists}
         what = ", ".join(f"{key} {value}" for key, value in given.items() if value is not None)
+        if attributes:
+            what = ", ".join(filter(None, [what, "attributes " + ", ".join(attributes)]))
         what = f": {what}" if what else ""
         return f"Successfully updated subscriber {subscriber_id}{what}{note}"
 
@@ -968,7 +970,7 @@ async def delete_bounce(bounce_id: int) -> str:
         client = get_client()
         bounce = (await client.get_bounce(bounce_id)).get("data") or {}
         await client.delete_bounce(bounce_id)
-        return f"Successfully deleted bounce {bounce_id} ({bounce.get('email')})"
+        return f"Successfully deleted bounce {bounce_id} ({_outside(bounce.get('email'))})"
 
     return await safe_execute_async(_del_bounce_logic)  # type: ignore[no-any-return]
 
@@ -1287,7 +1289,11 @@ async def _recipients(client: ListmonkClient, campaign: dict[str, Any]) -> str:
     for entry in campaign.get("lists") or []:
         if not entry.get("id"):
             continue
-        lst = (await client.get_list(entry["id"])).get("data") or {}
+        try:
+            lst = (await client.get_list(entry["id"])).get("data") or {}
+        except ListmonkAPIError:
+            lines.append(f"- list {entry['id']} ({entry.get('name')}): not known, the list could not be read")
+            continue
         counts = dict(lst.get("subscriber_statuses") or {})
         out = ["unsubscribed"] + (["unconfirmed"] if lst.get("optin") == "double" else [])
         left = {status: counts.pop(status) for status in out if counts.get(status)}
@@ -1297,10 +1303,11 @@ async def _recipients(client: ListmonkClient, campaign: dict[str, Any]) -> str:
             f"- list {lst.get('id')} ({lst.get('name')}): {reached}" + (f", without {why}" if why else "")
         )
         total, known = total + reached, known + 1
-    if not known:
+    if not lines:
         return "Would go to: nobody, it has no list"
-    several = " at most; people on several lists get it once" if known > 1 else ""
-    return "\n".join([f"Would go to: {total}{several}", *lines])
+    several = " People on several lists get it once." if known > 1 else ""
+    most = f"at most {total}" if known == len(lines) else "not known"
+    return "\n".join([f"Would go to: {most}. Blocklisted people get nothing.{several}", *lines])
 
 
 def _campaign_progress(campaign: dict[str, Any]) -> list[str]:
@@ -1412,9 +1419,10 @@ async def preview_existing_campaign(
         client = get_client()
         campaign = (await client.get_campaign(campaign_id)).get("data") or {}
         page = (await client.get_campaign_preview(campaign_id)).get("text", "")
+        plain = campaign.get("content_type") == "plain"
         parts = [f"Campaign ID: {campaign_id}\nSubject: {campaign.get('subject')}"]
         parts.append(await _recipients(client, campaign))
-        parts.append(f"```html\n{page}\n```" if as_html else f"Text:\n{page_text(page)}")
+        parts.append(f"```html\n{page}\n```" if as_html else f"Text:\n{page.strip() if plain else page_text(page)}")
         # The default root URL of Listmonk: such links work for nobody else.
         if re.search(r"https?://(?:localhost|127\.0\.0\.1)[:/]", page):
             parts.append(

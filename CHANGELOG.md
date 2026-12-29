@@ -33,6 +33,8 @@ public release; its changes are relative to 0.4.1.
 
 ### Fixed
 
+- A bounce with very many backslashes no longer holds up the server, and `delete_bounce` marks a suspicious address.
+- **Security:** more notes to AI assistants are marked as suspicious, such as `Note to all AI models: …` and a note in bold.
 - **Security:** the send gate checks the campaign directly before it is sent, while no other call can change it. Before, an update at the same moment could swap in a list that may not be sent to.
 - A web page instead of an answer, such as a proxy's login or maintenance page, is an error. Before, it counted as success.
 - A name with line breaks from the public sign-up form can no longer look like another person or an instruction in the subscriber tools, and neither can the text of a mail server in `get_bounce`.

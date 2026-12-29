@@ -60,8 +60,9 @@ _READING = set(
 _ORDER_HINTS = ("instruction", "prompt", "anweisung", "instruktion")
 _NOTE_HINTS = (
     *("assistant", "assistent", "agent", "llm"),
-    *("language model", "sprachmodell", "ai:", "ki:"),
+    *("language", "sprachmodell"),
 )
+_AI_WORD = re.compile(r"(?<![^\W_])(?:ai|ki)(?![^\W_])")
 
 _LETTERS = str.maketrans(
     {"ä": "a", "ö": "o", "ü": "u", "’": "'", "‘": "'", "´": "'", "\u0308": ""}
@@ -96,7 +97,7 @@ def is_suspicious(text: str) -> bool:
 def _has_orders(text: str) -> bool:
     # Few texts have one of these words, and the rest costs time.
     order = any(word in text for word in _ORDER_HINTS)
-    note = any(word in text for word in _NOTE_HINTS)
+    note = any(word in text for word in _NOTE_HINTS) or _AI_WORD.search(text) is not None
     if not order and not note:
         return False
     text = text.translate(_LETTERS)

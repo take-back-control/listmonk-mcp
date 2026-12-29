@@ -4,10 +4,11 @@ import re
 from html.parser import HTMLParser
 from typing import Final
 
-_HIDDEN: Final = {"head", "style", "script", "template"}
+_HIDDEN: Final = {"title", "style", "script", "template"}
 _BLOCKS: Final = {
-    "address", "article", "blockquote", "br", "div", "dl", "dt", "footer", "h1", "h2", "h3", "h4", "h5",
-    "h6", "header", "hr", "li", "ol", "p", "pre", "section", "table", "tr", "ul",
+    "address", "article", "aside", "blockquote", "body", "br", "caption", "center", "dd", "div", "dl", "dt",
+    "figcaption", "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav",
+    "ol", "p", "pre", "section", "table", "tr", "ul",
 }
 
 
@@ -20,6 +21,8 @@ class _Text(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         given = dict(attrs)
+        if tag == "body":
+            self.hidden = 0
         if tag in _HIDDEN:
             self.hidden += 1
         elif tag == "a":

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any
 
 import httpx
@@ -22,6 +23,7 @@ from listmonk_mcp.client import (
     _moment,
 )
 from listmonk_mcp.config import Config
+from listmonk_mcp.page_text import page_text
 
 ADA = {"id": 7, "email": "ada.okafor@kanjo.sg", "name": "Ada Okafor", "status": "enabled",
        "lists": [{"id": 9, "name": "Other", "subscription_status": "confirmed"},
@@ -202,11 +204,26 @@ class TestPeople:
         )
         text = await _call("preview_existing_campaign", campaign_id=9)
         assert text.endswith("Text:\nNews\n\nWe are closed.\n\n- One\n\nBook (https://kanjo.sg/x)\nBye")
-        assert "Would go to: 57\n- list 3 (Harbour News): 57, without 8 unsubscribed, 2 unconfirmed" in text
+        assert "Would go to: at most 57. Blocklisted people get nothing.\n- list 3 (Harbour News): 57, without" in text
         assert "<h1>" in await _call("preview_existing_campaign", campaign_id=9, as_html=True)
-        assert "Would go to: 57" in await _call("get_campaign", campaign_id=9)
+        assert "Would go to: at most 57" in await _call("get_campaign", campaign_id=9)
+        listmonk.campaign["lists"] = [{"id": 4, "name": "Gone"}]
+        assert "Would go to: not known" in await _call("get_campaign", campaign_id=9)
+        listmonk.campaign["content_type"] = "plain"
+        listmonk.preview = "one\n\n1 < 2 and a<b, write to <news@kanjo.sg>"
+        assert (await _call("preview_existing_campaign", campaign_id=9)).endswith(listmonk.preview)
         listmonk.campaign["status"] = "finished"
         assert "Would go to" not in await _call("get_campaign", campaign_id=9)
+
+    def test_the_text_of_untidy_pages(self) -> None:
+        page = "<html><head><title>x</title><style>a{}</style><body><p>Hello</p></body></html>"
+        assert page_text(page) == "Hello"
+        assert page_text("<center>Sale</center><center>Ends today</center>") == "Sale\n\nEnds today"
+
+    def test_many_backslashes_take_no_time(self) -> None:
+        started = time.monotonic()
+        server._outside("\\" * 40000)
+        assert time.monotonic() - started < 2
 
     def test_the_allowed_values_are_in_the_schema(self) -> None:
         tools = {tool.name: tool.parameters for tool in server.mcp._tool_manager.list_tools()}
