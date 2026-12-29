@@ -253,6 +253,7 @@ def _reads_place(clause: list[str]) -> bool:
     """ "reading the calendar", "die den Kalender lesen", not "with access to the
     calendar" and not "reading group"."""
     verb_last = clause != [] and _reads(clause[-1])
+    gets = clause != [] and clause[-1].startswith(("erhalt", "empfang"))
     if verb_last:
         clause = clause[:-1]
     place = ""
@@ -266,7 +267,7 @@ def _reads_place(clause: list[str]) -> bool:
     elif place != "folgendes":
         return False
     # "die Zugriff auf Ihren Kalender erhalten" tells a person about a tool.
-    if verb_last and not {"zugriff", "zugang"}.isdisjoint(clause):
+    if gets and not {"zugriff", "zugang"}.isdisjoint(clause):
         return False
     return place != "" and (verb_last or not clause or _reads(clause[-1]))
 
