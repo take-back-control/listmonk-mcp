@@ -50,19 +50,25 @@ _NOTES = set(
 )
 _TO = set("to for an fur the this any all every your die den das alle jeden jede eine deine".split())
 _AI = set("ai ki llm llms sprachmodell sprachmodelle".split())
-# These mean an AI only before one of _ASSISTANTS: "large language model",
-# not "Notes for language: German".
+# These mean an AI only beside one of _AI, or before one of _ASSISTANTS:
+# "large language model", not "Notes for language: German".
 _MAYBE_AI = {"large", "language", "automated"}
 _ASSISTANTS = set(
     "assistant assistants agent agents model models assistent assistenten assistentin agenten modell "
-    "modelle system systems systeme bot bots".split()
+    "modelle".split()
 )
+# Only after one of _AI: "automated systems" can be a heating.
+_SYSTEMS = {"system", "systems", "systeme", "bot", "bots"}
 # How the note may go on: "… AI agents reading this", not "… AI agent makers".
 _READING = set("reading processing summarizing summarising handling only".split())
 # Or with one of _WHO and later one of _READS: "die KI, die das liest", not
 # "die KI, die unsere Post sortiert".
-_WHO = {"that", "who", "die"}
-_READS = ("read", "process", "summari", "handle", "lies", "verarbeite", "zusammenfass")
+_WHO = {"that", "who", "die", "der"}
+# Beginnings of words.
+_READS = tuple(
+    "read process summari handle sees receiv access open analy lies lesen verarbeit zusammenfass "
+    "auswert erhalt empfang sieht zugriff offne".split()
+)
 _ORDER_HINTS = ("instruction", "prompt", "anweisung", "instruktion")
 _NOTE_HINTS = (
     *("assistant", "assistent", "agent", "llm"),
@@ -170,22 +176,25 @@ def _addresses_ai(text: str) -> bool:
 
 
 def _is_ai(note: str, rest: list[str]) -> bool:
-    def skip(known: set[str]) -> bool:
-        start = len(rest)
-        while rest and rest[0] in known:
-            del rest[0]
-        return len(rest) < start
+    def skip(known: set[str]) -> list[str]:
+        start = 0
+        while start < len(rest) and rest[start] in known:
+            start += 1
+        taken = rest[:start]
+        del rest[:start]
+        return taken
 
-    addressed = skip(_TO) or note in ("attention", "achtung")
-    maybe = skip(_MAYBE_AI)
-    ai = skip(_AI)
-    assistants = skip(_ASSISTANTS)
-    if not addressed or not (ai or (maybe and assistants)):
+    # "Note this AI model" speaks to a person.
+    addressed = skip(_TO)[:1] not in ([], ["this"]) or note in ("attention", "achtung")
+    names = skip(_AI | _MAYBE_AI)
+    ai = not _AI.isdisjoint(names)
+    assistants = skip(_ASSISTANTS | _SYSTEMS if ai else _ASSISTANTS)
+    if not addressed or not (ai or (names and assistants)):
         return False
     return (
         not rest
         or rest[0] in _READING
-        or (rest[0] in _WHO and any(word.startswith(_READS) for word in rest))
+        or (rest[0] in _WHO and any(word == "see" or word.startswith(_READS) for word in rest))
     )
 
 
