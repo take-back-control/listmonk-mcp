@@ -33,6 +33,7 @@ public release; its changes are relative to 0.4.1.
 
 ### Fixed
 
+- A note to an AI that only looks like one, such as "Notes for language: …", is no longer marked as suspicious.
 - `preview_existing_campaign` warns when readers of a plain campaign would see the HTML code of its template.
 - A bounce with very many backslashes no longer holds up the server, and `delete_bounce` marks a suspicious address.
 - **Security:** more notes to AI assistants are marked as suspicious, such as `Note to all AI models: …` and a note in bold.

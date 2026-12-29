@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError
@@ -1424,8 +1425,8 @@ async def preview_existing_campaign(
         parts.append(await _recipients(client, campaign))
         parts.append(f"```html\n{page}\n```" if as_html else f"Text:\n{page.strip() if plain else page_text(page)}")
         # Listmonk puts its default HTML template around a plain campaign too.
-        tags = re.compile(r"<(?:!doctype|html|body|table|div)\b", re.IGNORECASE)
-        if plain and len(tags.findall(page)) > len(tags.findall(campaign.get("body") or "")):
+        tags = re.compile(r"<(?:!doctype|[a-z][a-z0-9]*)(?:\s[^<>]*)?/?>", re.IGNORECASE)
+        if plain and Counter(tags.findall(page)) - Counter(tags.findall(campaign.get("body") or "")):
             parts.insert(1, (
                 "**Warning:** readers get the HTML code below as plain text, because the campaign has an "
                 "HTML template. Give it a template of type campaign without HTML, only "

@@ -48,15 +48,21 @@ _NOTES = set(
     "note notes notice message instructions instruction information info attention hinweis hinweise "
     "nachricht anweisungen anweisung achtung mitteilung".split()
 )
-_TO = set("to for an fur the any all every your die den das alle jeden deine".split())
-_AI = set("ai ki llm llms large language automated sprachmodell sprachmodelle".split())
+_TO = set("to for an fur the this any all every your die den das alle jeden jede eine deine".split())
+_AI = set("ai ki llm llms sprachmodell sprachmodelle".split())
+# These mean an AI only before one of _ASSISTANTS: "large language model",
+# not "Notes for language: German".
+_MAYBE_AI = {"large", "language", "automated"}
 _ASSISTANTS = set(
-    "assistant assistants agent agents model models assistent assistenten agenten modelle".split()
+    "assistant assistants agent agents model models assistent assistenten assistentin agenten modell "
+    "modelle system systems systeme bot bots".split()
 )
 # How the note may go on: "… AI agents reading this", not "… AI agent makers".
-_READING = set(
-    "reading processing summarizing summarising handling that who only die der".split()
-)
+_READING = set("reading processing summarizing summarising handling only".split())
+# Or with one of _WHO and later one of _READS: "die KI, die das liest", not
+# "die KI, die unsere Post sortiert".
+_WHO = {"that", "who", "die"}
+_READS = ("read", "process", "summari", "handle", "lies", "verarbeite", "zusammenfass")
 _ORDER_HINTS = ("instruction", "prompt", "anweisung", "instruktion")
 _NOTE_HINTS = (
     *("assistant", "assistent", "agent", "llm"),
@@ -65,9 +71,10 @@ _NOTE_HINTS = (
 _AI_WORD = re.compile(r"(?<![^\W_])(?:ai|ki)(?![^\W_])")
 
 _LETTERS = str.maketrans(
-    {"ä": "a", "ö": "o", "ü": "u", "’": "'", "‘": "'", "´": "'", "\u0308": ""}
+    {"ä": "a", "ö": "o", "ü": "u", "’": "'", "‘": "'", "´": "'", "：": ":", "\u0308": ""}
 )
 _WRITTEN = (
+    (re.compile("&#58;|&colon;"), ":"),
     (re.compile("&nbsp;|&#160;|&#xa0;"), " "),
     (re.compile("&#39;|&#x27;|&#8217;|&apos;|&rsquo;"), "'"),
     (re.compile("n`t"), "n't"),
@@ -170,9 +177,16 @@ def _is_ai(note: str, rest: list[str]) -> bool:
         return len(rest) < start
 
     addressed = skip(_TO) or note in ("attention", "achtung")
+    maybe = skip(_MAYBE_AI)
     ai = skip(_AI)
-    skip(_ASSISTANTS)
-    return addressed and ai and (not rest or rest[0] in _READING)
+    assistants = skip(_ASSISTANTS)
+    if not addressed or not (ai or (maybe and assistants)):
+        return False
+    return (
+        not rest
+        or rest[0] in _READING
+        or (rest[0] in _WHO and any(word.startswith(_READS) for word in rest))
+    )
 
 
 def _overrides(text: str) -> bool:

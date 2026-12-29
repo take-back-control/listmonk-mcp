@@ -213,6 +213,8 @@ class TestPeople:
         listmonk.preview = "one\n\n1 < 2 and a<b, write to <news@kanjo.sg>"
         assert (await _call("preview_existing_campaign", campaign_id=9)).endswith(listmonk.preview)
         assert "HTML code" not in await _call("preview_existing_campaign", campaign_id=9)
+        listmonk.preview = "one<br>"
+        assert "readers get the HTML code" in await _call("preview_existing_campaign", campaign_id=9)
         listmonk.preview = "<!doctype html><html><body>one</body></html>"
         text = await _call("preview_existing_campaign", campaign_id=9)
         assert "readers get the HTML code" in text and text.endswith(listmonk.preview)
