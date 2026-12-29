@@ -463,7 +463,26 @@ async def test_people_are_found_by_an_attribute(listmonk: Listmonk) -> None:
     assert (await _call("search_subscribers", attribute="CITY")).startswith("2 subscribers")
     assert "2, page 2" not in await _call("search_subscribers", attribute="city", page=2)
     assert all(set(query) == {"search", "page", "per_page"} for query in listmonk.queries)
-    assert "attribute" in await _refused(listmonk, "search_subscribers", value="Singapore")
+    assert "- ID: 7 |" in await _call("search_subscribers", value="rye", list_id=3)
+    assert listmonk.queries[-1]["list_id"] == "3"
+
+
+async def test_an_unreachable_listmonk_ends_the_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) % 2:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(429, json={"message": ""})
+
+    client = ListmonkClient(Config(url="http://listmonk.test", username="u", password="p", max_retries=0))
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
+    monkeypatch.setattr(server, "get_client", lambda: client)
+    people = [{"email": "ida@kanjo", "name": "I"}, *({"email": f"p{n}@kanjo.sg", "name": "P"} for n in range(9))]
+    text = await _call("add_subscribers", lists=[3], people=people)
+    assert text.startswith("Nobody was added to lists [3].\n10 not added:\n- ida@kanjo: the address is incomplete")
+    assert text.count("not tried") == 6
 
 
 async def test_several_people_are_added_in_one_call(monkeypatch: pytest.MonkeyPatch) -> None:

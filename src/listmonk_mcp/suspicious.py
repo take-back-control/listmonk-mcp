@@ -263,8 +263,12 @@ def _is_ai(note: str, rest: list[str]) -> bool:
     )
     # In small letters "KIS" is a hospital's system and "KIs" are many AIs.
     many = to[-1:] != [] and to[-1] in {"all", "any", "every", "alle", "diese"}
-    direct = to[:1] in (["to"], ["an"])
-    if rest in (["ais"], ["kis"]) and not many and not direct:
+    to_ai = to[:1] in (["to"], ["an"])
+    direct = to_ai or note in {"attention", "achtung"}
+    direct = direct or not {"any", "all", "every", "alle", "jede", "jeden"}.isdisjoint(to)
+    # One hospital's KIS, not several AIs.
+    one = "das" in to or (rest[1:] != [] and rest[1] in _SYSTEMS)
+    if rest[:1] in (["ais"], ["kis"]) and (one or (len(rest) == 1 and not many and not to_ai)):
         return False
     names = skip(_AI | _MAYBE_AI)
     ai = not _AI.isdisjoint(names)

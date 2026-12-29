@@ -504,7 +504,9 @@ class ListmonkClient:
             "by part of a name or address."
         )
 
-    async def search_subscribers(self, text: str, page: int = 1, per_page: int = 20) -> dict[str, Any]:
+    async def search_subscribers(
+        self, text: str, page: int = 1, per_page: int = 20, list_id: int | None = None
+    ) -> dict[str, Any]:
         """Find subscribers by part of a name or address. ``text`` is never SQL.
 
         Listmonk reads ``search`` as a regular expression, so it is escaped.
@@ -513,6 +515,8 @@ class ListmonkClient:
         if not text:
             raise RequestValidationError("text is empty; give part of a name or address")
         params = {"search": re.escape(text), "page": page, "per_page": per_page}
+        if list_id is not None:
+            params["list_id"] = list_id
         return await self._request("GET", "/api/subscribers", params=params)
 
     # Every subscriber create and update below sends no lists and

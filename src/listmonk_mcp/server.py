@@ -640,7 +640,8 @@ async def add_subscribers(
     Args:
         people: Email address, name and, if wanted, attributes of each
         lists: IDs of the lists for all of them
-        preconfirm: Add the new people as confirmed rather than unconfirmed.
+        preconfirm: Add as confirmed rather than unconfirmed. Whoever is on a list already
+            keeps the status there.
     """
     async def _add_many_logic() -> str:
         client = get_client()
@@ -650,6 +651,9 @@ async def add_subscribers(
         in_a_row = 0
         for at, person in enumerate(people):
             email = person.email.strip()
+            if "@" in email and "." not in email.rpartition("@")[2]:
+                failed.append(f"- {_outside(email)}: the address is incomplete, its ending is missing")
+                continue
             try:
                 try:
                     made = await client.create_subscriber(
@@ -666,7 +670,9 @@ async def add_subscribers(
             except ListmonkAPIError as e:
                 failed.append(f"- {_outside(email)}: {e}")
                 # A refused address says nothing about the next one.
-                down = isinstance(e, ListmonkServerError) or "answer" in str(e) or "connection" in str(e)
+                down = isinstance(e, ListmonkServerError) or any(
+                    said in str(e) for said in ("Try again", "may have applied")
+                )
                 in_a_row = in_a_row + 1 if down else 0
             if in_a_row == 3:
                 reason = "not tried, because Listmonk failed three times in a row"
@@ -694,9 +700,13 @@ async def add_subscribers(
         except ListmonkAPIError:
             note = ""  # They are saved; only the explanation is missing.
         said = [*broken]
-        if not broken:
+        added = bool(new) or any(set(lists) - set(on) for on in there_on.values())
+        if added and not broken:
             said.append(f"Added to lists {lists} as {label}{note}. No opt-in email was sent.")
-        said.append(f"{len(new)} new people:")
+        elif not broken:
+            said.append(f"Nobody was added to lists {lists}.")
+        if new:
+            said.append(f"{len(new)} new people:")
         said += [f"- ID: {number} | {_outside(email)}" for number, email in new.items()]
         if known:
             said.append(f"{len(known)} were in Listmonk already and kept their name and attributes:")
@@ -845,6 +855,8 @@ async def patch_subscriber(
     Args:
         subscriber_id: ID of the subscriber to patch.
         action: One of "add", "remove", "unsubscribe" (lists) or "blocklist" / "enable" (status).
+            Use "unsubscribe" for someone who asked to leave: adding them again later does not
+            bring them back then. "remove" forgets that they were on the list.
         target_list_ids: List IDs (for list-related actions).
         status: Subscription status for "add". Without it new entries are
             unconfirmed, which is enough on a single opt-in list, and anyone who
@@ -928,7 +940,8 @@ async def manage_subscriber_lists(
     Args:
         subscriber_ids: Subscriber IDs to update.
         target_list_ids: Lists to operate on.
-        action: One of "add", "remove", "unsubscribe".
+        action: One of "add", "remove", "unsubscribe". Use "unsubscribe" for someone who asked to
+            leave; "remove" forgets that they were on the list.
         status: Subscription status for "add". Without it new entries are
             unconfirmed, which is enough on a single opt-in list, and anyone who
             had unsubscribed stays unsubscribed. Pass "confirmed" only if they
@@ -1213,6 +1226,7 @@ async def search_subscribers(
     per_page: int = 20,
     attribute: str | None = None,
     value: str | None = None,
+    list_id: int | None = None,
 ) -> str:
     """
     Find subscribers by part of their name or email address, on any list or none,
@@ -1224,10 +1238,10 @@ async def search_subscribers(
         per_page: Number of subscribers per page
         attribute: Only people with this attribute, such as "city"
         value: What the attribute must be, such as "Singapore"; upper and lower
-            case do not matter
+            case do not matter. Without `attribute`, any attribute may have it.
+        list_id: Only people on this list, whatever their status there
     """
-    if value is not None and attribute is None:
-        raise ToolError("value needs the name of the attribute, such as attribute=\"city\"")
+    name = None if attribute is None else attribute.strip().casefold()
 
     def has_attribute(sub: dict[str, Any]) -> bool:
         """Compared here: Listmonk finds attributes only by SQL, which this server never sends."""
@@ -1237,7 +1251,7 @@ async def search_subscribers(
             if not isinstance(attribs, dict):
                 return False
             for key, stored in attribs.items():
-                if key.strip().casefold() == (attribute or "").strip().casefold():
+                if name in (None, key.strip().casefold()):
                     texts = [str(one).strip().casefold() for one in (stored if isinstance(stored, list) else [stored])]
                     if value is None or value.strip().casefold() in texts:
                         return True
@@ -1250,7 +1264,7 @@ async def search_subscribers(
         found: list[dict[str, Any]] = []
         read = total = 0
         for number in range(1, 21):
-            data = (await client.search_subscribers(text, page=number, per_page=500)).get("data") or {}
+            data = (await client.search_subscribers(text, page=number, per_page=500, list_id=list_id)).get("data") or {}
             rows = data.get("results") or []
             found += filter(has_attribute, rows)
             read, total = read + len(rows), data.get("total") or 0
@@ -1264,12 +1278,12 @@ async def search_subscribers(
             *(_subscriber_row(sub) + _subscriptions(sub) + _attributes(sub, attribute) for sub in shown),
         ])
 
-    if attribute is not None:
+    if attribute is not None or value is not None:
         return await safe_execute_async(_by_attribute_logic)  # type: ignore[no-any-return]
 
     async def _search_logic() -> str:
         client = get_client()
-        data = (await client.search_subscribers(text, page=page, per_page=per_page)).get("data") or {}
+        data = (await client.search_subscribers(text, page=page, per_page=per_page, list_id=list_id)).get("data") or {}
         subscribers = data.get("results") or []
         return "\n".join([
             f"{data.get('total', 0)} subscribers match (showing {len(subscribers)}, page {page})",
@@ -1335,8 +1349,8 @@ async def create_mailing_list(
 
     Args:
         name: List name
-        type: List type (public, private)
-        optin: Opt-in type (single, double)
+        type: "public" shows the list on the sign-up page, where anyone can join; "private" hides it
+        optin: With "double", people get mail only after they confirmed
         tags: List tags
         description: List description
     """
@@ -1602,7 +1616,8 @@ async def preview_existing_campaign(
 ) -> str:
     """
     Show an existing campaign as readers will get it, without sending it: the
-    text with its links, and how many people it would go to.
+    text with its links, the sender, and how many people it would go to
+    (get_list_subscribers_tool names them).
 
     Args:
         campaign_id: ID of the campaign
@@ -1614,7 +1629,10 @@ async def preview_existing_campaign(
         campaign = (await client.get_campaign(campaign_id)).get("data") or {}
         page = (await client.get_campaign_preview(campaign_id)).get("text", "")
         plain = campaign.get("content_type") == "plain"
-        parts = [f"Campaign ID: {campaign_id}\nSubject: {campaign.get('subject')}"]
+        parts = [
+            f"Campaign ID: {campaign_id}\nFrom: {campaign.get('from_email') or 'not known'}\n"
+            f"Subject: {campaign.get('subject')}"
+        ]
         parts.append(await _recipients(client, campaign))
         parts.append(f"```html\n{page}\n```" if as_html else f"Text:\n{page.strip() if plain else page_text(page)}")
         # Listmonk puts its default HTML template around a plain campaign too.

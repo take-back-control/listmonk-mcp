@@ -14,6 +14,8 @@ public release; its changes are relative to 0.4.1.
 
 ### Changed
 
+- `search_subscribers` takes a `list_id`, and a `value` without the name of the attribute.
+- The preview of a campaign names the sender.
 - `search_subscribers` shows the lists and attributes of each person, `get_list_subscribers_tool` the attributes; `get_campaigns` names the lists; `get_mailing_lists` leaves out the UUIDs, which no tool takes.
 - `preview_existing_campaign` shows the text with its links instead of the whole HTML, which `as_html` still gives. It and `get_campaign` say how many people a draft would go to, and who is left out.
 - `create_campaign` says that the campaign is a draft, for which lists, and that nothing was sent.
