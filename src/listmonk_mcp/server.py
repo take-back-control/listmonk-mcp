@@ -784,7 +784,7 @@ async def update_subscriber(
                 raise
             raise ToolError(
                 f"Only a part of subscriber {subscriber_id} was changed: {e} "
-                "get_subscriber shows what is stored now."
+                "get_subscriber_by_email shows what is stored now."
             ) from None
 
         note = f". {_DISABLED_NOTE}" if normalized == "disabled" else ""

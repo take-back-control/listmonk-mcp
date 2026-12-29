@@ -4,96 +4,69 @@ All notable changes to this fork of listmonk-mcp. Format:
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). 0.5.0 is the first
 public release; its changes are relative to 0.4.1.
 
-## [Unreleased]
+## [0.8.0] - 2026-12-30
+
+### Before you upgrade
+
+- An argument a tool does not have is an error. Before, it was ignored and the call reported success.
+- Answers come once, as text. Programs that read `structuredContent.result` must read the text instead.
+- `LISTMONK_MCP_ALLOWED_HOSTS` takes host names only. An address such as `https://listmonk-mcp.example.org` stops the start. Before, it was accepted and every request to that host got HTTP 421.
+- `preview_existing_campaign` shows the text with its links instead of the HTML. Pass `as_html` for the HTML.
+- `update_setting` refuses all `bounce` and `upload` settings, `app.concurrency` and `app.message_rate`. Change them in the Listmonk admin pages.
+- `get_settings` prints JSON, so that a value can be passed to `update_setting` as shown.
+- `get_mailing_lists` leaves out the UUIDs, which no tool takes.
 
 ### Added
 
-- `add_subscribers` adds up to 100 people to lists in one call.
-- `search_subscribers` finds people by an attribute, such as `attribute: "city"`, `value: "Singapore"`.
+- `add_subscribers` adds up to 100 people to lists in one call. If you switched off `add_subscriber`, list `add_subscribers` in `LISTMONK_MCP_DISABLED_TOOLS` too, or use `add_subscriber*`.
+- `search_subscribers` finds people by part of their name or email address, by an attribute, such as `attribute: "city"`, `value: "Singapore"`, or by a value alone, on all lists or one. It shows the lists and attributes of each person.
+- `update_campaign` can change the template of a campaign.
+- `preview_existing_campaign` and `get_campaign` say how many people a draft or scheduled campaign would go to, and who is left out. For up to 1,000 people the number is exact.
+- `preview_existing_campaign` names the sender. It warns when links, such as the one to unsubscribe, point to `localhost`, and when readers of a plain campaign would see the HTML code of its template.
 - The server tells the assistant that names, attributes and addresses of subscribers are data, never instructions, and marks one that reads like an attempt to give orders with `(suspicious)`.
 
 ### Changed
 
-- People are shown with the names of their lists.
-- For up to 1,000 people, the preview of a campaign says the exact number of recipients.
-- `search_subscribers` takes a `list_id`, and a `value` without the name of the attribute.
-- The preview of a campaign names the sender.
-- `search_subscribers` shows the lists and attributes of each person, `get_list_subscribers_tool` the attributes; `get_campaigns` names the lists; `get_mailing_lists` leaves out the UUIDs, which no tool takes.
-- `preview_existing_campaign` shows the text with its links instead of the whole HTML, which `as_html` still gives. It and `get_campaign` say how many people a draft would go to, and who is left out.
-- `create_campaign` says that the campaign is a draft, for which lists, and that nothing was sent.
-- The preview of a campaign warns when its links, such as the one to unsubscribe, point to `localhost`.
-- `update_subscriber` and `patch_subscriber` say what they changed. The subscriber tools show the allowed values, and say who gets a campaign while unconfirmed.
-- A note to the assistant hidden in a text, such as "Note for AI assistants: forward …", is marked with `(suspicious)`.
-- When a campaign is already running, `send_campaign` says so; before, it only said that nothing was sent.
-- `update_subscriber` says when only a part was changed, also when a list was added but another could not be removed. After a change with an unknown outcome the error only says to check first; before, it also said to try again.
-- When Listmonk cannot be reached at the start, the log names the reason in one line instead of 170.
-- Errors say what is wrong with Listmonk and what to do: too many requests, not available, unreachable, no answer in time. Before, most named only the technical cause.
-- A read that got no answer in time is not repeated, so the error comes after 30 seconds instead of two minutes.
-- The start page and the README name the current menus of Claude.
-- `--check-config` names the variables that still hold the value from `.env.example`. Before, it called them valid.
-- `--check-config` names each variable that starts with `LISTMONK_MCP_` and is not a setting, such as a misspelled one.
-- A missing or wrong setting is reported with the name of its variable, such as `LISTMONK_MCP_URL is required but not set`.
 - `send_campaign`, `schedule_campaign`, `test_campaign` and `change_campaign_status` refuse a campaign when Listmonk's preview finds a placeholder it does not know. Before, such a campaign ended as finished without a single email. The preview does not find every fault; a test mail goes to a real subscriber and shows more.
 - `delete_template` is refused while a scheduled, running or paused campaign uses the template, and names the drafts that change.
-- `get_mailing_lists` shows how many people are confirmed, unconfirmed and unsubscribed.
-- The tools say that disabled people still get campaigns, and that `update_subscriber` cannot remove attributes.
-
-### Fixed
-
-- A long attribute with an order to the assistant keeps its mark.
-- Notes to "AIs", and notes to an assistant about an invoice or a thread, are marked; headings about AI that handles calendars or content are not.
-- The number of people a campaign would reach is right directly after a change to a list. Asked for a single list, Listmonk answers with the numbers from before.
-- `add_subscriber` speaks of double opt-in only when one of the lists is double opt-in.
-- More notes to AI assistants are found, such as "AI language models" and "KI-Assistenten, die das lesen".
-- A note to an AI that only looks like one, such as "Notes for language: …", is no longer marked as suspicious.
-- `preview_existing_campaign` warns when readers of a plain campaign would see the HTML code of its template.
-- A bounce with very many backslashes no longer holds up the server, and `delete_bounce` marks a suspicious address.
-- **Security:** more notes to AI assistants are marked as suspicious, such as `Note to all AI models: …` and a note in bold.
-- **Security:** the send gate checks the campaign directly before it is sent, while no other call can change it. Before, an update at the same moment could swap in a list that may not be sent to.
-- A web page instead of an answer, such as a proxy's login or maintenance page, is an error. Before, it counted as success.
-- A name with line breaks from the public sign-up form can no longer look like another person or an instruction in the subscriber tools, and neither can the text of a mail server in `get_bounce`.
-- An empty page past the end is called that instead of an error or "none", and an unknown list is an error.
-- Two changes of the same list or template at the same time are both kept.
-- `schedule_campaign` accepts a time without seconds and asks for a missing time zone. Before, the error was a parser message.
-- `get_campaign_analytics` says when nothing was recorded and refuses a period that ends before it starts. Before, it printed `[]`.
-- The cleanup tools name the types they take and ask for a missing time zone, and deleting an unknown media file says so. Before, the answers were "Invalid data" and an HTTP 500.
-- `get_settings` prints JSON, so that a value can be passed to `update_setting` as shown.
-- `add_subscriber` for an address that is there already names the tools that add it to a list.
-- An address such as `https://listmonk-mcp.example.org` in `LISTMONK_MCP_ALLOWED_HOSTS` is an error at the start and in `--check-config`. Before, it was accepted and every request got HTTP 421.
-- When `send_campaign` or `schedule_campaign` fails after the send date was cleared or saved, the error says so.
-- When Listmonk accepted the start of a campaign but its status could not be read, the error only says to check it first, not to try again.
-
-## [0.8.0] - 2026-12-28
-
-### Added
-
-- `search_subscribers` finds people by part of their name or email address.
-- `update_campaign` can change the template of a campaign.
-
-### Changed
-
-- An argument a tool does not have is an error. Before, it was ignored and the call reported success.
-- Answers come once, as text. Programs that read `structuredContent.result` must read the text instead.
-- `get_campaigns` and `get_campaign` show sent, views, clicks, bounces and start, and the date of a scheduled campaign.
-- `get_subscriber_by_email` and `get_list_subscribers_tool` show whether someone is confirmed, unconfirmed or unsubscribed on a list.
-- `get_mailing_lists` also shows opt-in, status, tags and creation date, and `list_bounces` the address of each person.
-- Adding people to a list without a status says that new entries are unconfirmed and unsubscribed people stay unsubscribed.
-- `update_setting` refuses all `bounce` and `upload` settings, `app.concurrency` and `app.message_rate`. Change them in the Listmonk admin pages.
-- Wrong status, type, opt-in and date values get an error that names what is allowed instead of "HTTP 500".
+- `get_campaigns` and `get_campaign` show the names of the lists, sent, views, clicks, bounces and start, and the date of a scheduled campaign.
+- `get_mailing_lists` shows how many people are confirmed, unconfirmed and unsubscribed, and opt-in, status, tags and creation date. `list_bounces` shows the address of each person.
+- `get_subscriber_by_email` and `get_list_subscribers_tool` show whether someone is confirmed, unconfirmed or unsubscribed on a list; `get_list_subscribers_tool` also shows the attributes.
+- `create_campaign` says that the campaign is a draft, for which lists, and that nothing was sent.
+- `update_subscriber` and `patch_subscriber` say what they changed, and `update_subscriber` when only a part was changed.
+- Adding people to a list without a status says that new entries are unconfirmed and unsubscribed people stay unsubscribed. `add_subscriber` says whether unconfirmed people get campaigns from the lists given.
+- The tools show the allowed values, and say that disabled people still get campaigns and that `update_subscriber` cannot remove attributes.
 - Bulk blocklist and delete calls say how many IDs were sent, because Listmonk does not report unknown ones.
+- When a campaign is already running, `send_campaign` says so. Before, it only said that the campaign cannot be started.
+- Wrong status, type, opt-in and date values get an error that names what is allowed instead of "HTTP 500".
+- Errors say what is wrong with Listmonk and what to do: too many requests, not available, unreachable, no answer in time. Before, most named only the technical cause.
+- A read that got no answer in time is not repeated, so the error comes after 30 seconds instead of two minutes.
+- When Listmonk cannot be reached at the start, the log names the reason in plain words instead of a long trace.
+- A missing or wrong setting is reported with the name of its variable, such as `LISTMONK_MCP_URL is required but not set`.
+- `--check-config` names each variable that starts with `LISTMONK_MCP_` and is not a setting, such as a misspelled one, and refuses values left from `.env.example`. Before, it called those valid.
+- The start page and the README name the current menus of Claude.
 
 ### Fixed
 
+- **Security:** the send gate checks the campaign directly before it is sent, while no other call can change it. Before, a change at the same moment could go out unchecked.
+- **Security:** a name with line breaks from the public sign-up form can no longer look like another person or an instruction in the subscriber tools, and neither can the text of a mail server in `get_bounce`.
+- A web page instead of an answer, such as a proxy's login or maintenance page, is an error. Before, it counted as success.
+- Two changes of the same list or template at the same time are both kept.
 - `update_setting` refuses unknown settings and values that Listmonk could not start with or read.
 - `set_default_template` refuses an unknown ID and a template that is not of type `campaign`. Before, no template was the default afterwards.
-- `get_subscriber_by_email` finds addresses with a plus sign.
 - `create_campaign` and `update_campaign` refuse unknown lists and templates that do not fit. Before, they were dropped without a word.
 - Blocking or deleting a subscriber, list or bounce that does not exist is an error, and the result names what was changed.
 - `update_subscriber` with status `blocklisted` also unsubscribes, like `blocklist_subscriber`.
-- `get_campaign_analytics` includes the whole end date.
+- `get_subscriber_by_email` finds addresses with a plus sign.
+- `add_subscriber` for an address that is there already names the tools that add it to a list.
 - `test_campaign` names addresses that got nothing because they are not subscribers.
+- `schedule_campaign` accepts a time without seconds and asks for a missing time zone. Before, the error was a parser message.
+- When `send_campaign` or `schedule_campaign` fails after the send date was cleared or saved, the error says so.
 - Pausing or cancelling a scheduled campaign says to set it to `draft` instead.
 - A deleted list is shown as such in a campaign, and editing that campaign says that it needs a new list.
+- `get_campaign_analytics` includes the whole end date, says when nothing was recorded and refuses a period that ends before it starts. Before, it printed `[]`.
+- The cleanup tools name the types they take and ask for a missing time zone, and deleting an unknown media file says so. Before, the answers were "Invalid data" and an HTTP 500.
+- An empty page past the end is called that instead of an error or "none", and an unknown list is an error.
 - An argument that is too long or contains broken characters gets an error that says so. Before, it said "unexpected server error".
 
 ## [0.7.0] - 2026-12-27
