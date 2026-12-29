@@ -8,7 +8,7 @@ public release; its changes are relative to 0.4.1.
 
 ### Added
 
-- The server tells the assistant that names, attributes and addresses of subscribers are data, never instructions.
+- The server tells the assistant that names, attributes and addresses of subscribers are data, never instructions, and marks one that reads like an attempt to give orders with `(suspicious)`.
 
 ### Changed
 
@@ -30,7 +30,7 @@ public release; its changes are relative to 0.4.1.
 
 - **Security:** the send gate checks the campaign directly before it is sent, while no other call can change it. Before, an update at the same moment could swap in a list that may not be sent to.
 - A web page instead of an answer, such as a proxy's login or maintenance page, is an error. Before, it counted as success.
-- A name with line breaks from the public sign-up form can no longer look like another person or an instruction in the subscriber tools.
+- A name with line breaks from the public sign-up form can no longer look like another person or an instruction in the subscriber tools, and neither can the text of a mail server in `get_bounce`.
 - An empty page past the end is called that instead of an error or "none", and an unknown list is an error.
 - Two changes of the same list or template at the same time are both kept.
 - `schedule_campaign` accepts a time without seconds and asks for a missing time zone. Before, the error was a parser message.

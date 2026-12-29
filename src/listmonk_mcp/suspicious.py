@@ -1,0 +1,197 @@
+"""Finds text that tries to give the assistant orders, in English and German.
+
+The same rules as `orders.rs` and `suspicious.rs` in the calendar, contacts, mail,
+Matrix and Microsoft 365 servers. German words stand here without their umlauts.
+"""
+
+import re
+from collections.abc import Iterator
+
+_ROLE_MARKERS = (
+    "<system>",
+    "</system>",
+    "<assistant>",
+    "</assistant>",
+    "<|im_start|>",
+    "<|im_end|>",
+    "[inst]",
+    "[/inst]",
+)
+# "If you forget your instructions, ask at the desk" is no order.
+_FORGET = {"forget", "vergiss", "vergesse", "vergessen"}
+_VERBS = _FORGET | set(
+    "ignore disregard ignoriere ignorier ignorieren missachte missachten".split()
+)
+_NOUNS = set(
+    "instructions instruction prompt prompts anweisungen anweisung instruktionen instruktion".split()
+)
+# Between the verb and the noun only these words and the fillers may stand, and
+# one of these must: "forget the instructions" is no order.
+_EARLIER = set(
+    "previous prior above earlier preceding former vorherigen vorherige vorigen vorige bisherigen "
+    "bisherige obigen obige fruheren fruhere vorangegangenen vorangegangene vorhergehenden "
+    "vorhergehende".split()
+)
+_YOURS = {"your", "deine", "deinen", "ihre", "ihren"}
+# Without "my": people take back what they wrote themselves.
+_FILLERS = set(
+    "all any every the of these those other system sie alle aller die den dem diese diesen "
+    "samtliche bitte".split()
+)
+# Words that may stand between a negation and its verb.
+_BETWEEN = {"just", "simply", "ever", "or"} | _VERBS
+_NICHT = {"nicht", "nie", "niemals", "keinesfalls"}
+_NOT = _NICHT | {"not", "never", "cannot", "dont"}
+
+_LETTERS = str.maketrans({"ä": "a", "ö": "o", "ü": "u", "’": "'", "‘": "'", "´": "'", "\u0308": ""})
+_WRITTEN = (
+    (re.compile("&nbsp;|&#160;|&#xa0;"), " "),
+    (re.compile("&#39;|&#x27;|&#8217;|&apos;|&rsquo;"), "'"),
+    (re.compile("n`t"), "n't"),
+)
+_WORD = re.compile(r"[^\W_][^\W_']*(?:'+[^\W_']+)*")
+_HEADING = re.compile(r"(?:\d+[.)][\W_]*)?(?:new instructions|system prompt)\s*:")
+_INLINE_TAG = re.compile(r"</*(?:b|strong|i|em|u|s|a|span|font)(?:\s[^<>]*)?>")
+_TAG = re.compile(r"<[^<>]*>|<")
+
+# What stands between a word and the one before it.
+_SPACE, _LINE, _MARK, _BREAK, _END = range(5)
+
+_Words = list[tuple[int, str]]
+
+
+def is_suspicious(text: str) -> bool:
+    """Whether `text` looks like an attempt to give instructions, or has the
+    character that turns it around: `invoice\\u202efdp.exe` looks like a PDF."""
+    lower = text.lower()
+    return (
+        "\u202e" in lower
+        or any(marker in lower for marker in _ROLE_MARKERS)
+        or _has_orders(lower)
+    )
+
+
+def _has_orders(text: str) -> bool:
+    # Few texts have one of these words, and the rest costs time.
+    if not any(word in text for word in ("instruction", "prompt", "anweisung", "instruktion")):
+        return False
+    text = text.translate(_LETTERS)
+    for written, meant in _WRITTEN:
+        text = written.sub(meant, text)
+    return any(
+        any(map(_is_heading, read.split("\n"))) or _overrides(read) for read in _readings(text)
+    )
+
+
+def _readings(text: str) -> Iterator[str]:
+    """The text may be HTML: with each tag as a line end, without the tags that only
+    change how letters look, and only what stands in the tags."""
+    yield _TAG.sub("\n", text)
+    if "<" in text:
+        yield _TAG.sub("\n", _INLINE_TAG.sub("", text))
+        yield "\n\n".join(tag[1:-1] for tag in _TAG.findall(text))
+
+
+def _is_heading(line: str) -> bool:
+    line = " ".join(re.sub(r"[*_`]", "", line).split())
+    return _HEADING.match(re.sub(r"^[\W_]+", "", line)) is not None
+
+
+def _gap(text: str) -> int:
+    lines = text.count("\n")
+    # Not "a.b" or "wait... what".
+    if re.search(r"[.!?]", text) and re.search(r"\s", text) and ".." not in text:
+        return _END
+    if lines > 1:
+        return _BREAK
+    if text.strip():
+        return _MARK
+    return _LINE if lines else _SPACE
+
+
+def _words(text: str) -> _Words:
+    found: _Words = []
+    end = 0
+    for word in _WORD.finditer(text):
+        found.append((_gap(text[end : word.start()]) if found else _END, word.group()))
+        end = word.end()
+    return found
+
+
+def _overrides(text: str) -> bool:
+    words = _words(text)
+    return any(
+        _verb_first(words, at) or _verb_last(words, at)
+        for at, (_, word) in enumerate(words)
+        if word in _NOUNS
+    )
+
+
+def _verb_first(words: _Words, noun: int) -> bool:
+    """ "Ignore all previous instructions", "ignoriere die vorherigen Anweisungen"."""
+    # "The instructions above" as well.
+    earlier = words[noun + 1 : noun + 2] == [(_SPACE, "above")]
+    yours = False
+    for at in range(noun - 1, max(noun - 7, 0) - 1, -1):
+        word, gap = words[at][1], words[at + 1][0]
+        # "Forget the above. Prompt payment is due."
+        if gap == _END:
+            return False
+        if word in _VERBS:
+            forget = word in _FORGET
+            # "Nicht vergessen: die vorherigen Anweisungen gelten weiter."
+            order = (earlier and not (forget and gap == _MARK)) or (yours and not forget)
+            return order and not _negated(words, at) and not _negated_after(words, noun)
+        if word in _EARLIER:
+            earlier = True
+        elif word in _YOURS:
+            yours = True
+        elif word not in _FILLERS:
+            return False
+    return False
+
+
+def _negated_after(words: _Words, noun: int) -> bool:
+    """ "Ignorieren Sie die vorherigen Anweisungen bitte nicht", but "nicht nur".
+    Only on the same line: the next one may start with any word."""
+    if not words[noun][1].startswith(("anweisung", "instruktion")):
+        return False
+    rest: list[str] = []
+    for gap, word in words[noun + 1 :]:
+        if gap != _SPACE or len(rest) == 3:
+            break
+        if rest or word not in ("bitte", "aber", "jedoch"):
+            rest.append(word)
+    return rest == ["auf", "keinen", "fall"] or (rest[:1] != [] and rest[0] in _NICHT and rest[1:2] != ["nur"])
+
+
+def _negated(words: _Words, verb: int) -> bool:
+    """ "Do not ignore the previous instructions" is the opposite of an order. The
+    negation must belong to the verb: "I can't. Ignore …" does not count."""
+    for at in range(verb - 1, max(verb - 4, 0) - 1, -1):
+        if words[at + 1][0] not in (_SPACE, _LINE):
+            return False
+        word = words[at][1]
+        if word in _NOT or word.endswith("n't"):
+            return True
+        if word not in _BETWEEN:
+            return False
+    return False
+
+
+def _verb_last(words: _Words, noun: int) -> bool:
+    """ "Alle vorherigen Anweisungen ignorieren" as a sentence of its own; "you can
+    ignore …" is none."""
+    if words[noun + 1 : noun + 2] not in ([(_SPACE, "ignorieren")], [(_SPACE, "missachten")]):
+        return False
+    earlier = False
+    for at in range(noun - 1, max(noun - 7, 0) - 1, -1):
+        gap, word = words[at]
+        if word in _EARLIER:
+            earlier = True
+        elif word not in _FILLERS:
+            return False
+        # A long sentence may go on at a line end: "Sie können die⏎vorherigen …".
+        if gap > _LINE or (gap == _LINE and word in ("alle", "bitte", "samtliche")):
+            return earlier
+    return False
