@@ -14,6 +14,8 @@ public release; its changes are relative to 0.4.1.
 
 ### Changed
 
+- People are shown with the names of their lists.
+- For up to 1,000 people, the preview of a campaign says the exact number of recipients.
 - `search_subscribers` takes a `list_id`, and a `value` without the name of the attribute.
 - The preview of a campaign names the sender.
 - `search_subscribers` shows the lists and attributes of each person, `get_list_subscribers_tool` the attributes; `get_campaigns` names the lists; `get_mailing_lists` leaves out the UUIDs, which no tool takes.

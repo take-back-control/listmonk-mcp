@@ -134,7 +134,7 @@ class TestPeople:
         text = await _call("search_subscribers", text="okafor", page=2, per_page=5)
         assert text == ("1 subscribers match (showing 1, page 2)\n"
                         "- ID: 7 | ada.okafor@kanjo.sg | Ada Okafor | Status: enabled"
-                        " | Lists: 9 confirmed, 3 unsubscribed")
+                        " | Lists: 9 (Other) confirmed, 3 (Harbour News) unsubscribed")
         assert listmonk.queries == [{"search": "okafor", "page": "2", "per_page": "5"}]
         assert "search_subscribers" in await _refused(listmonk, "get_subscriber_by_email", email="okafor")
 
@@ -644,3 +644,24 @@ async def test_a_failed_start_names_the_changed_date(
     with pytest.raises(ListmonkAPIError, match="HTTP 503") as caught:
         await start(client)
     assert str(caught.value).endswith(note) if note else "send date" not in str(caught.value)
+
+
+async def test_a_small_campaign_counts_everybody_once() -> None:
+    def person(number: int, status: str = "enabled", **lists: str) -> dict[str, object]:
+        on = [{"id": int(key[1:]), "subscription_status": value} for key, value in lists.items()]
+        return {"id": number, "status": status, "lists": on}
+
+    people = {
+        3: [person(1, l3="unconfirmed", l4="confirmed"), person(2, "blocklisted", l3="confirmed")],
+        4: [person(1, l3="unconfirmed", l4="confirmed"), person(5, l4="unconfirmed")],
+    }
+
+    class Client:
+        async def get_list_subscribers(self, list_id: int, page: int, per_page: int) -> dict[str, object]:
+            return {"data": {"results": people[list_id]}}
+
+    count = server._count_people
+    asked = {3: ({"unsubscribed"}, 2), 4: ({"unsubscribed", "unconfirmed"}, 2)}
+    assert await count(Client(), asked) == 1  # type: ignore[arg-type]
+    asked[4] = (set(), 3)
+    assert await count(Client(), asked) is None  # type: ignore[arg-type]
