@@ -671,7 +671,7 @@ async def add_subscribers(
                 failed.append(f"- {_outside(email)}: {e}")
                 # A refused address says nothing about the next one.
                 down = isinstance(e, ListmonkServerError) or any(
-                    said in str(e) for said in ("Try again", "may have applied")
+                    said in str(e) for said in ("Try again", "may have applied", "web page instead")
                 )
                 in_a_row = in_a_row + 1 if down else 0
             if in_a_row == 3:

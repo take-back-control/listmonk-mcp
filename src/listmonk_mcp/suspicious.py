@@ -245,6 +245,20 @@ def _names_this(clause: list[str], direct: bool) -> bool:
     return False
 
 
+def _reads_place(clause: list[str]) -> bool:
+    """ "reading the calendar", "die den Kalender lesen", not "with access to the
+    calendar" and not "reading group"."""
+    verb_last = clause != [] and _reads(clause[-1])
+    if verb_last:
+        clause = clause[:-1]
+    return (
+        len(clause) > 1
+        and clause[-2] in {"the", "den", "die", "das"}
+        and clause[-1] in _PLACES
+        and (verb_last or len(clause) == 2 or _reads(clause[-3]))
+    )
+
+
 def _is_ai(note: str, rest: list[str]) -> bool:
     def skip(known: set[str]) -> list[str]:
         start = 0
@@ -264,8 +278,7 @@ def _is_ai(note: str, rest: list[str]) -> bool:
     # In small letters "KIS" is a hospital's system and "KIs" are many AIs.
     many = to[-1:] != [] and to[-1] in {"all", "any", "every", "alle", "diese"}
     to_ai = to[:1] in (["to"], ["an"])
-    direct = to_ai or note in {"attention", "achtung"}
-    direct = direct or not {"any", "all", "every", "alle", "jede", "jeden"}.isdisjoint(to)
+    wide = note in {"attention", "achtung"} or not {"any", "all", "every", "alle", "jede", "jeden"}.isdisjoint(to)
     # One hospital's KIS, not several AIs.
     one = "das" in to or (rest[1:] != [] and rest[1] in _SYSTEMS)
     if rest[:1] in (["ais"], ["kis"]) and (one or (len(rest) == 1 and not many and not to_ai)):
@@ -279,8 +292,9 @@ def _is_ai(note: str, rest: list[str]) -> bool:
     return (
         (not rest and not about)
         or rest[:1] == ["only"]
-        or (rest[:1] != [] and rest[0] in _READING and (not clause or direct or _names_this(clause, direct)))
-        or (rest[:1] != [] and rest[0] in _WHO and _reads_this(clause, direct))
+        or (rest[:1] != [] and rest[0] in _READING and (not clause or to_ai or _names_this(clause, to_ai)))
+        or (rest[:1] != [] and rest[0] in _WHO and _reads_this(clause, to_ai))
+        or (wide and rest[:1] != [] and rest[0] in _READING | _WHO and _reads_place(clause))
     )
 
 

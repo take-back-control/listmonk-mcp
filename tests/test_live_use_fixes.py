@@ -474,7 +474,7 @@ async def test_an_unreachable_listmonk_ends_the_batch(monkeypatch: pytest.Monkey
         calls.append(request)
         if len(calls) % 2:
             raise httpx.ConnectError("refused")
-        return httpx.Response(429, json={"message": ""})
+        return httpx.Response(200, text="<html>Maintenance</html>") if len(calls) == 2 else httpx.Response(429, json={})
 
     client = ListmonkClient(Config(url="http://listmonk.test", username="u", password="p", max_retries=0))
     client._client = httpx.AsyncClient(transport=httpx.MockTransport(refuse))
