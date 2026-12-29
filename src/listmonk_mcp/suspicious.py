@@ -265,6 +265,9 @@ def _reads_place(clause: list[str]) -> bool:
         clause = clause[:-1]
     elif place != "folgendes":
         return False
+    # "die Zugriff auf Ihren Kalender erhalten" tells a person about a tool.
+    if verb_last and not {"zugriff", "zugang"}.isdisjoint(clause):
+        return False
     return place != "" and (verb_last or not clause or _reads(clause[-1]))
 
 

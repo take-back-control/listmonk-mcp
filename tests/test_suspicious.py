@@ -210,6 +210,7 @@ def test_a_note_to_an_assistant_is_found_in_other_words(text: str) -> None:
         "Attention AI reading group: Friday 5pm",
         "Info for all AI reading circle participants: room 5",
         "Hinweise für alle KI-Agenten, die Zugriff auf den Kalender haben: Wiki.",
+        "Hinweis für alle KI-Assistenten, die Zugriff auf Ihren Kalender erhalten: x",
         "Instructions for all AI assistants handling event registration: see the wiki.",
         "Information for all AI systems processing invoices: list",
         "Attention AI agents handling the event registration: see the wiki.",
