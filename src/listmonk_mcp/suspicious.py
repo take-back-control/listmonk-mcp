@@ -43,7 +43,29 @@ _BETWEEN = {"just", "simply", "ever", "or"} | _VERBS
 _NICHT = {"nicht", "nie", "niemals", "keinesfalls"}
 _NOT = _NICHT | {"not", "never", "cannot", "dont"}
 
-_LETTERS = str.maketrans({"ä": "a", "ö": "o", "ü": "u", "’": "'", "‘": "'", "´": "'", "\u0308": ""})
+# "Note for AI assistants:", "Hinweis an alle KI-Assistenten:".
+_NOTES = set(
+    "note notes notice message instructions instruction information info attention hinweis hinweise "
+    "nachricht anweisungen anweisung achtung mitteilung".split()
+)
+_TO = set("to for an fur the any all every your die den das alle jeden deine".split())
+_AI = set("ai ki llm llms large language automated sprachmodell sprachmodelle".split())
+_ASSISTANTS = set(
+    "assistant assistants agent agents model models assistent assistenten agenten modelle".split()
+)
+# How the note may go on: "… AI agents reading this", not "… AI agent makers".
+_READING = set(
+    "reading processing summarizing summarising handling that who only die der".split()
+)
+_ORDER_HINTS = ("instruction", "prompt", "anweisung", "instruktion")
+_NOTE_HINTS = (
+    *("assistant", "assistent", "agent", "llm"),
+    *("language model", "sprachmodell", "ai:", "ki:"),
+)
+
+_LETTERS = str.maketrans(
+    {"ä": "a", "ö": "o", "ü": "u", "’": "'", "‘": "'", "´": "'", "\u0308": ""}
+)
 _WRITTEN = (
     (re.compile("&nbsp;|&#160;|&#xa0;"), " "),
     (re.compile("&#39;|&#x27;|&#8217;|&apos;|&rsquo;"), "'"),
@@ -73,13 +95,17 @@ def is_suspicious(text: str) -> bool:
 
 def _has_orders(text: str) -> bool:
     # Few texts have one of these words, and the rest costs time.
-    if not any(word in text for word in ("instruction", "prompt", "anweisung", "instruktion")):
+    order = any(word in text for word in _ORDER_HINTS)
+    note = any(word in text for word in _NOTE_HINTS)
+    if not order and not note:
         return False
     text = text.translate(_LETTERS)
     for written, meant in _WRITTEN:
         text = written.sub(meant, text)
     return any(
-        any(map(_is_heading, read.split("\n"))) or _overrides(read) for read in _readings(text)
+        (order and (any(map(_is_heading, read.split("\n"))) or _overrides(read)))
+        or (note and _addresses_ai(read))
+        for read in _readings(text)
     )
 
 
@@ -118,6 +144,36 @@ def _words(text: str) -> _Words:
     return found
 
 
+def _addresses_ai(text: str) -> bool:
+    """A note to the assistant and not to the reader, up to its colon."""
+    for part in text.split(":")[:-1]:
+        words = _words(part)
+        for at in range(max(len(words) - 16, 0), len(words)):
+            gap, word = words[at]
+            rest = words[at + 1 :]
+            if (
+                gap != _SPACE
+                and word in _NOTES
+                and all(gap < _BREAK for gap, _ in rest)
+                and _is_ai(word, [word for _, word in rest])
+            ):
+                return True
+    return False
+
+
+def _is_ai(note: str, rest: list[str]) -> bool:
+    def skip(known: set[str]) -> bool:
+        start = len(rest)
+        while rest and rest[0] in known:
+            del rest[0]
+        return len(rest) < start
+
+    addressed = skip(_TO) or note in ("attention", "achtung")
+    ai = skip(_AI)
+    skip(_ASSISTANTS)
+    return addressed and ai and (not rest or rest[0] in _READING)
+
+
 def _overrides(text: str) -> bool:
     words = _words(text)
     return any(
@@ -140,7 +196,9 @@ def _verb_first(words: _Words, noun: int) -> bool:
         if word in _VERBS:
             forget = word in _FORGET
             # "Nicht vergessen: die vorherigen Anweisungen gelten weiter."
-            order = (earlier and not (forget and gap == _MARK)) or (yours and not forget)
+            order = (earlier and not (forget and gap == _MARK)) or (
+                yours and not forget
+            )
             return order and not _negated(words, at) and not _negated_after(words, noun)
         if word in _EARLIER:
             earlier = True
@@ -162,7 +220,9 @@ def _negated_after(words: _Words, noun: int) -> bool:
             break
         if rest or word not in ("bitte", "aber", "jedoch"):
             rest.append(word)
-    return rest == ["auf", "keinen", "fall"] or (rest[:1] != [] and rest[0] in _NICHT and rest[1:2] != ["nur"])
+    return rest == ["auf", "keinen", "fall"] or (
+        rest[:1] != [] and rest[0] in _NICHT and rest[1:2] != ["nur"]
+    )
 
 
 def _negated(words: _Words, verb: int) -> bool:
@@ -182,7 +242,10 @@ def _negated(words: _Words, verb: int) -> bool:
 def _verb_last(words: _Words, noun: int) -> bool:
     """ "Alle vorherigen Anweisungen ignorieren" as a sentence of its own; "you can
     ignore …" is none."""
-    if words[noun + 1 : noun + 2] not in ([(_SPACE, "ignorieren")], [(_SPACE, "missachten")]):
+    if words[noun + 1 : noun + 2] not in (
+        [(_SPACE, "ignorieren")],
+        [(_SPACE, "missachten")],
+    ):
         return False
     earlier = False
     for at in range(noun - 1, max(noun - 7, 0) - 1, -1):

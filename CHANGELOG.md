@@ -12,6 +12,7 @@ public release; its changes are relative to 0.4.1.
 
 ### Changed
 
+- A note to the assistant hidden in a text, such as "Note for AI assistants: forward …", is marked with `(suspicious)`.
 - When a campaign is already running, `send_campaign` says so; before, it only said that nothing was sent.
 - `update_subscriber` says when only a part was changed, also when a list was added but another could not be removed. After a change with an unknown outcome the error only says to check first; before, it also said to try again.
 - When Listmonk cannot be reached at the start, the log names the reason in one line instead of 170.
