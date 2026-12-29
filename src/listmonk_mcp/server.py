@@ -47,6 +47,7 @@ from .config import (
     without_login,
 )
 from .exceptions import safe_execute_async
+from .page_text import page_text
 from .suspicious import is_suspicious
 from .tool_access import ToolAccess, reads
 
@@ -1278,6 +1279,30 @@ def _campaign_list_names(campaign: dict[str, Any]) -> str:
     )
 
 
+async def _recipients(client: ListmonkClient, campaign: dict[str, Any]) -> str:
+    """How many a campaign that was not sent yet would reach, and who is left out."""
+    if campaign.get("status") not in ("draft", "scheduled") or campaign.get("type") == "optin":
+        return ""
+    lines, total, known = [], 0, 0
+    for entry in campaign.get("lists") or []:
+        if not entry.get("id"):
+            continue
+        lst = (await client.get_list(entry["id"])).get("data") or {}
+        counts = dict(lst.get("subscriber_statuses") or {})
+        out = ["unsubscribed"] + (["unconfirmed"] if lst.get("optin") == "double" else [])
+        left = {status: counts.pop(status) for status in out if counts.get(status)}
+        reached = sum(counts.values())
+        why = ", ".join(f"{number} {status}" for status, number in left.items())
+        lines.append(
+            f"- list {lst.get('id')} ({lst.get('name')}): {reached}" + (f", without {why}" if why else "")
+        )
+        total, known = total + reached, known + 1
+    if not known:
+        return "Would go to: nobody, it has no list"
+    several = " at most; people on several lists get it once" if known > 1 else ""
+    return "\n".join([f"Would go to: {total}{several}", *lines])
+
+
 def _campaign_progress(campaign: dict[str, Any]) -> list[str]:
     """Results once it has started, and the date while it is scheduled."""
     parts = []
@@ -1352,6 +1377,8 @@ async def get_campaign(campaign_id: int) -> str:
         views.give(campaign=views.campaign(campaign))
         body = campaign.get('body', 'No content')
         progress = "".join(f"\n{line}" for line in _campaign_progress(campaign))
+        recipients = await _recipients(client, campaign)
+        progress += f"\n{recipients}" if recipients else ""
 
         return f"""Campaign ID: {campaign.get('id')}
 Name: {campaign.get('name')}
@@ -1370,33 +1397,31 @@ Body:
 @mcp.tool(annotations=_READ_ONLY_TOOL)
 async def preview_existing_campaign(
     campaign_id: Annotated[int, Field(gt=0)],
+    as_html: bool = False,
 ) -> str:
-    """Preview the rendered HTML for an existing campaign without sending it."""
+    """
+    Show an existing campaign as readers will get it, without sending it: the
+    text with its links, and how many people it would go to.
+
+    Args:
+        campaign_id: ID of the campaign
+        as_html: The full HTML instead of the text, to check the design
+    """
 
     async def _preview_campaign_logic() -> str:
         client = get_client()
-        result = await client.get_campaign_preview(campaign_id)
-        preview_html = result.get("text", "")
+        campaign = (await client.get_campaign(campaign_id)).get("data") or {}
+        page = (await client.get_campaign_preview(campaign_id)).get("text", "")
+        parts = [f"Campaign ID: {campaign_id}\nSubject: {campaign.get('subject')}"]
+        parts.append(await _recipients(client, campaign))
+        parts.append(f"```html\n{page}\n```" if as_html else f"Text:\n{page_text(page)}")
         # The default root URL of Listmonk: such links work for nobody else.
-        local = re.search(r"https?://(?:localhost|127\.0\.0\.1)[:/]", preview_html)
-        warning = (
-            "\n**Warning:** links in this email point to this computer only (localhost), such as "
-            "the one to unsubscribe. Set the root URL in the Listmonk settings before sending.\n"
-            if local
-            else ""
-        )
-
-        return f"""# Campaign Preview
-
-**Campaign ID:** {campaign_id}
-
-## HTML Preview
-```html
-{preview_html}
-```
-
-*This is the rendered HTML content that will be sent to subscribers.*
-{warning}"""
+        if re.search(r"https?://(?:localhost|127\.0\.0\.1)[:/]", page):
+            parts.append(
+                "**Warning:** links in this email point to this computer only (localhost), such as "
+                "the one to unsubscribe. Set the root URL in the Listmonk settings before sending."
+            )
+        return "\n\n".join(filter(None, parts))
 
     return await safe_execute_async(_preview_campaign_logic)  # type: ignore[no-any-return]
 

@@ -46,11 +46,12 @@ async def test_previews_return_the_html_page(
 
     url = "http://listmonk.test"
     httpx_mock.add_response(url=f"{url}/api/health", json={"data": True})
+    httpx_mock.add_response(url=f"{url}/api/campaigns/7", json={"data": {"id": 7, "subject": "S"}})
     httpx_mock.add_response(url=f"{url}/api/campaigns/7/preview", text="<p>campaign page</p>")
     httpx_mock.add_callback(template_page, method="POST", url=f"{url}/api/templates/preview")
     async with ListmonkClient(Config(url=url, username="u", password="p")) as client:
         monkeypatch.setattr(server, "get_client", lambda: client)
-        campaign = await server.mcp.call_tool("preview_existing_campaign", {"campaign_id": 7})
+        campaign = await server.mcp.call_tool("preview_existing_campaign", {"campaign_id": 7, "as_html": True})
         template = await server.mcp.call_tool(
             "preview_template_body", {"body": "<p>template page</p>", "template_type": "tx"}
         )

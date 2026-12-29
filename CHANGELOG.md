@@ -12,6 +12,7 @@ public release; its changes are relative to 0.4.1.
 
 ### Changed
 
+- `preview_existing_campaign` shows the text with its links instead of the whole HTML, which `as_html` still gives. It and `get_campaign` say how many people a draft would go to, and who is left out.
 - `create_campaign` says that the campaign is a draft, for which lists, and that nothing was sent.
 - The preview of a campaign warns when its links, such as the one to unsubscribe, point to `localhost`.
 - `update_subscriber` and `patch_subscriber` say what they changed. The subscriber tools show the allowed values, and say who gets a campaign while unconfirmed.

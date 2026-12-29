@@ -28,7 +28,8 @@ ADA = {"id": 7, "email": "ada.okafor@kanjo.sg", "name": "Ada Okafor", "status": 
                  {"id": 3, "name": "Harbour News", "subscription_status": "unsubscribed"}]}
 PLUS = {"id": 8, "email": "ben+news@kanjo.sg", "name": "Ben (Desk)", "status": "enabled", "lists": []}
 LISTS = [{"id": 3, "name": "Harbour News", "uuid": "u-3", "type": "public", "optin": "double",
-          "status": "archived", "tags": ["old"], "created_at": "2024-05-06T07:08:09Z", "subscriber_count": 2}]
+          "status": "archived", "tags": ["old"], "created_at": "2024-05-06T07:08:09Z", "subscriber_count": 2,
+          "subscriber_statuses": {"confirmed": 57, "unsubscribed": 8, "unconfirmed": 2}}]
 TEMPLATES = {1: "campaign", 3: "tx", 4: "campaign_visual"}
 SETTINGS: dict[str, Any] = {
     "app.batch_size": 1000, "app.lang": "en",
@@ -193,6 +194,19 @@ class TestPeople:
         listmonk.preview = '<a href="http://localhost:9000/subscription/x">Unsubscribe</a>'
         text = await _call("preview_existing_campaign", campaign_id=9)
         assert "root URL in the Listmonk settings" in text
+
+    async def test_a_preview_is_the_text_and_says_who_gets_it(self, listmonk: Listmonk) -> None:
+        listmonk.preview = (
+            "<html><head><style>p { color: red }</style></head><body><h1>News</h1><p>We are\n closed.</p>"
+            '<ul><li>One</li></ul><a href="https://kanjo.sg/x">Book</a><br/>Bye</body></html>'
+        )
+        text = await _call("preview_existing_campaign", campaign_id=9)
+        assert text.endswith("Text:\nNews\n\nWe are closed.\n\n- One\n\nBook (https://kanjo.sg/x)\nBye")
+        assert "Would go to: 57\n- list 3 (Harbour News): 57, without 8 unsubscribed, 2 unconfirmed" in text
+        assert "<h1>" in await _call("preview_existing_campaign", campaign_id=9, as_html=True)
+        assert "Would go to: 57" in await _call("get_campaign", campaign_id=9)
+        listmonk.campaign["status"] = "finished"
+        assert "Would go to" not in await _call("get_campaign", campaign_id=9)
 
     def test_the_allowed_values_are_in_the_schema(self) -> None:
         tools = {tool.name: tool.parameters for tool in server.mcp._tool_manager.list_tools()}
@@ -370,7 +384,7 @@ async def test_a_wrong_value_is_answered_with_the_allowed_ones(
 
 
 async def test_the_list_overview_shows_what_tidying_up_needs(listmonk: Listmonk) -> None:
-    assert ("- ID: 3 | Harbour News | UUID: u-3 | Subscribers: 2 | Type: public | Opt-in: double | "
+    assert ("- ID: 3 | Harbour News | UUID: u-3 | Subscribers: 2 (confirmed 57, unconfirmed 2, unsubscribed 8) | Type: public | Opt-in: double | "
             "Status: archived | Tags: old | Created: 2024-05-06") in await _call("get_mailing_lists")
 
 
