@@ -146,7 +146,9 @@ def check_test(subscribers: list[str], allowed: frozenset[str], what: str) -> li
             logger.warning("send gate refused: test %s (recipient not allow-listed)", what)
             raise SendRefused(
                 f"Refused: test sends go only to the configured own addresses (test, {what}). "
-                "Nothing was sent and Listmonk was not asked to send."
+                "Nothing was sent and Listmonk was not asked to send. Adding the address as a "
+                "subscriber does not change this: whoever runs this server adds it to "
+                "LISTMONK_MCP_TEST_RECIPIENTS."
             )
         check("test", what)
     metrics.record_send_gate("test", "allowed")

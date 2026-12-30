@@ -4,6 +4,21 @@ All notable changes to this fork of listmonk-mcp. Format:
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). 0.5.0 is the first
 public release; its changes are relative to 0.4.1.
 
+## [Unreleased]
+
+### Added
+
+- `create_campaign` and `update_campaign` take the sender as `from_email`. The answer names the sender of a new campaign, and the preview warns when it is the sample one of a new installation.
+- `check_listmonk_health` names settings that still have the sample values of a new installation: mail server, address in links, sender.
+- `get_settings` takes `prefix` for one group of settings, such as `smtp`.
+- `get_templates` marks a campaign template without an unsubscribe link.
+
+### Changed
+
+- A refused test send names the setting that allows an address, `LISTMONK_MCP_TEST_RECIPIENTS`, and says that adding a subscriber does not help.
+- `change_campaign_status` says so when the campaign already has the status asked for. Before, a draft set to draft was an error.
+- `remove_subscriber` says what it deletes, and `preview_existing_campaign` that its reader is made up.
+
 ## [0.8.0] - 2026-12-30
 
 ### Before you upgrade

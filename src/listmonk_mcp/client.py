@@ -831,7 +831,8 @@ class ListmonkClient:
         content_type: str = "richtext",
         body: str | None = None,
         template_id: int | None = None,
-        tags: list[str] | None = None
+        tags: list[str] | None = None,
+        from_email: str | None = None,
     ) -> dict[str, Any]:
         """Create a new campaign."""
         await self._check_lists(lists)
@@ -850,6 +851,8 @@ class ListmonkClient:
             data["body"] = body
         if template_id is not None:
             data["template_id"] = template_id
+        if from_email:
+            data["from_email"] = from_email
 
         return await self._request("POST", "/api/campaigns", json_data=data)
 
@@ -888,6 +891,7 @@ class ListmonkClient:
         body: str | Callable[[str], str] | None = None,
         tags: list[str] | None = None,
         template_id: int | None = None,
+        from_email: str | None = None,
     ) -> dict[str, Any]:
         """Update an existing campaign.
 
@@ -925,6 +929,8 @@ class ListmonkClient:
                 data["body"] = body(camp.get("body") or "") if callable(body) else body
             if tags is not None:
                 data["tags"] = tags
+            if from_email:
+                data["from_email"] = from_email
             if _is_past(camp.get("send_at")):
                 # Listmonk refuses every edit while the saved date is in the past.
                 data["send_at"] = None

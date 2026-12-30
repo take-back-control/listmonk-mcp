@@ -27,7 +27,7 @@ package, not this fork. Use the container image or run it from source.
 | `blocklist_subscribers` | write · destructive | Blocklist multiple subscribers in one call. |
 | `change_campaign_status` | write · destructive · reaches others | Change a campaign's status. |
 | `change_subscriber_status` | write · destructive | Change subscriber status. |
-| `check_listmonk_health` | read | Check if Listmonk server is healthy and accessible. |
+| `check_listmonk_health` | read | Check that Listmonk answers, and name settings that still have sample values. |
 | `create_campaign` | write · additive | Create a new email campaign. |
 | `create_mailing_list` | write · additive | Create a new mailing list. |
 | `create_template` | write · additive | Create a new email template. To make it the default, use set_default_template. |

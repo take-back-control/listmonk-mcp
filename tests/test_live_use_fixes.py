@@ -57,6 +57,8 @@ class Listmonk:
         if request.method != "GET":
             body = json.loads(request.content) if request.content else None
             self.writes.append((request.method, path, body))
+            if path.endswith("/status") and body["status"] == "draft" and self.campaign["status"] == "draft":
+                return self.no(400, "Only scheduled campaigns can be saved as drafts.")
             if path.endswith("/status") and body["status"] in ("paused", "cancelled"):
                 return self.no(400, f"Only active campaigns can be {body['status']}.")
             if path == "/subscribers/lists" and 999 in body["target_list_ids"]:
@@ -193,6 +195,36 @@ class TestPeople:
     async def test_a_new_campaign_is_called_a_draft(self, listmonk: Listmonk) -> None:
         text = await _call("create_campaign", name="Draft", subject="S", lists=[3], body="Hi")
         assert "as a draft for list 3 (Harbour News); nothing was sent" in text
+        assert "from_email" not in listmonk.writes[0][2]
+        await _call("create_campaign", name="D", subject="S", lists=[3], from_email="B <news@kanjo.sg>")
+        await _call("update_campaign", campaign_id=9, from_email="C <c@kanjo.sg>")
+        assert [w[2]["from_email"] for w in listmonk.writes[1:]] == ["B <news@kanjo.sg>", "C <c@kanjo.sg>"]
+
+    async def test_a_draft_that_is_a_draft_already_is_no_error(self, listmonk: Listmonk) -> None:
+        text = await _call("change_campaign_status", campaign_id=9, status="draft")
+        assert text == "Campaign 9 already has the status 'draft'. Nothing was changed."
+
+    async def test_the_sample_sender_is_named(self, listmonk: Listmonk) -> None:
+        listmonk.campaign["from_email"] = "listmonk <noreply@listmonk.yoursite.com>"
+        assert "sample one" in await _call("preview_existing_campaign", campaign_id=9)
+
+    async def test_one_group_of_settings(self, listmonk: Listmonk) -> None:
+        assert await _call("get_settings", prefix="maintenance") == 'Settings:\n' + json.dumps(
+            {"maintenance.db": SETTINGS["maintenance.db"]})
+        assert "The groups are: app, maintenance, privacy." in await _call("get_settings", prefix="x")
+
+    def test_sample_values_of_a_new_installation(self) -> None:
+        new = {"smtp": [{"enabled": True, "host": "smtp.yoursite.com"}], "app.root_url": "http://localhost:9000",
+               "app.from_email": "listmonk <noreply@listmonk.yoursite.com>"}
+        assert len(server._sample_settings(new)) == 3
+        assert server._sample_settings({
+            "smtp": [{"enabled": False, "host": "smtp.yoursite.com"}, {"enabled": True, "host": "mail.kanjo.sg"}],
+            "app.root_url": "https://localhost.kanjo.sg", "app.from_email": "a@kanjo.sg"}) == []
+
+    def test_a_template_without_an_unsubscribe_link_is_marked(self) -> None:
+        assert server._unsubscribe_note({"body": "x"}) == " | no unsubscribe link"
+        for fine in ({"body": "{{ UnsubscribeURL }}"}, {"body": "x", "type": "tx"}, {}):
+            assert server._unsubscribe_note(fine) == ""
 
     async def test_a_preview_warns_of_links_to_this_computer(self, listmonk: Listmonk) -> None:
         assert "Warning" not in await _call("preview_existing_campaign", campaign_id=9)

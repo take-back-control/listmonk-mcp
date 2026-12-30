@@ -465,15 +465,49 @@ SubscriptionStatus = Literal["unconfirmed", "confirmed", "unsubscribed"]
 
 
 # Health Check Tool
+# The host in the sender and mail server of a new installation.
+_SAMPLE_HOST = "yoursite.com"
+
+
+def _sample_settings(settings: dict[str, Any]) -> list[str]:
+    """The settings a new installation comes with, and readers would notice."""
+    servers = [server for server in settings.get("smtp") or [] if server.get("enabled")]
+    left = []
+    if not servers or all(_SAMPLE_HOST in str(server.get("host")) for server in servers):
+        left.append("mail server (smtp)")
+    if re.search(r"//(?:localhost|127\.0\.0\.1)(?:[:/]|$)", str(settings.get("app.root_url"))):
+        left.append("address in links (app.root_url)")
+    if _SAMPLE_HOST in str(settings.get("app.from_email")):
+        left.append("sender (app.from_email)")
+    return left
+
+
+def _unsubscribe_note(template: dict[str, Any]) -> str:
+    body = template.get("body")
+    if template.get("type", "campaign") != "campaign" or not body:
+        return ""
+    return "" if "UnsubscribeURL" in body else " | no unsubscribe link"
+
+
 @mcp.tool(annotations=_READ_ONLY_TOOL)
 async def check_listmonk_health() -> str:
-    """Check if Listmonk server is healthy and accessible."""
+    """
+    Check that Listmonk answers, and name settings that still have the sample
+    values of a new installation, with which newsletters do not work.
+    """
     async def _check_health_logic() -> str:
         client = get_client()
         health_data = await client.health_check()
         config = get_config()
 
-        return f"Listmonk server is healthy at {without_login(config.url)}. Health data: {health_data}"
+        answer = f"Listmonk server is healthy at {without_login(config.url)}. Health data: {health_data}"
+        try:
+            left = _sample_settings((await client.get_settings()).get("data") or {})
+        except ListmonkAPIError:  # the login may not read settings
+            return f"{answer}. Its settings were not checked."
+        if left:
+            answer += f"\n\n**Warning:** still the sample value, so newsletters will not work: {', '.join(left)}."
+        return answer
 
     return await safe_execute_async(_check_health_logic)  # type: ignore[no-any-return]
 
@@ -801,7 +835,10 @@ async def update_subscriber(
 @mcp.tool(annotations=_OVERWRITE_TOOL)
 async def remove_subscriber(subscriber_id: int) -> str:
     """
-    Remove a subscriber from Listmonk.
+    Permanently delete a person with name, attributes, list subscriptions and
+    bounces. Views and clicks stay in the campaign totals without the person.
+    For somebody who only wants no more mail use blocklist_subscriber: a
+    deleted address can be added again.
 
     Args:
         subscriber_id: ID of the subscriber to remove
@@ -1667,7 +1704,8 @@ async def preview_existing_campaign(
     """
     Show an existing campaign as readers will get it, without sending it: the
     text with its links, the sender, and how many people it would go to
-    (get_list_subscribers_tool names them).
+    (get_list_subscribers_tool names them). Listmonk fills it in for a made-up
+    reader called Demo; it has no preview for a real one.
 
     Args:
         campaign_id: ID of the campaign
@@ -1693,6 +1731,11 @@ async def preview_existing_campaign(
                 "HTML template. Give it a template of type campaign without HTML, only "
                 "`{{ template \"content\" . }}` and an unsubscribe link `{{ UnsubscribeURL }}`."
             ))
+        if _SAMPLE_HOST in str(campaign.get("from_email")):
+            parts.append(
+                "**Warning:** the sender is the sample one of a new installation. Set it with "
+                "from_email in update_campaign."
+            )
         # The default root URL of Listmonk: such links work for nobody else.
         if re.search(r"https?://(?:localhost|127\.0\.0\.1)[:/]", page):
             parts.append(
@@ -1713,7 +1756,8 @@ async def create_campaign(
     content_type: Literal["richtext", "html", "markdown", "plain", "visual"] = "richtext",
     body: str | None = None,
     template_id: int | None = None,
-    tags: list[str] | None = None
+    tags: list[str] | None = None,
+    from_email: str | None = None,
 ) -> str:
     """
     Create an email campaign as a draft. Nothing is sent.
@@ -1730,6 +1774,7 @@ async def create_campaign(
             For content_type visual it must be of type campaign_visual, with no body: its content
             is copied into the campaign.
         tags: Campaign tags
+        from_email: Sender, such as "Bakery <news@example.org>". Without it the one from the settings.
     """
     async def _create_campaign_logic() -> str:
         client = get_client()
@@ -1741,14 +1786,17 @@ async def create_campaign(
             content_type=content_type,
             body=body,
             template_id=template_id,
-            tags=tags or []
+            tags=tags or [],
+            from_email=from_email,
         )
 
         campaign_data = result.get("data", {})
         campaign_id = campaign_data.get("id", "unknown")
+        sender = campaign_data.get("from_email")
         return (
             f"Successfully created campaign '{name}' (ID: {campaign_id}) as a draft for "
-            f"{_campaign_list_names(campaign_data) or lists}; nothing was sent"
+            f"{_campaign_list_names(campaign_data) or lists}{f', from {sender}' if sender else ''}; "
+            "nothing was sent"
         )
 
     return await safe_execute_async(_create_campaign_logic)  # type: ignore[no-any-return]
@@ -1762,7 +1810,8 @@ async def update_campaign(
     lists: list[int] | None = None,
     body: str | None = None,
     tags: list[str] | None = None,
-    template_id: int | None = None
+    template_id: int | None = None,
+    from_email: str | None = None,
 ) -> str:
     """
     Update an existing campaign.
@@ -1775,6 +1824,7 @@ async def update_campaign(
         body: New campaign content
         tags: New campaign tags
         template_id: New template, of type campaign. Not for a visual campaign.
+        from_email: New sender, such as "Bakery <news@example.org>"
     """
     async def _update_campaign_logic() -> str:
         client = get_client()
@@ -1785,7 +1835,8 @@ async def update_campaign(
             lists=lists,
             body=body,
             tags=tags,
-            template_id=template_id
+            template_id=template_id,
+            from_email=from_email,
         )
 
         return f"Successfully updated campaign {campaign_id}"
@@ -1843,7 +1894,7 @@ async def test_campaign(campaign_id: int, subscribers: list[str]) -> str:
     Send a test of a campaign to specific email addresses without affecting
     list members. A test send is real email, so it only goes to the
     deployment's allow-listed own addresses (LISTMONK_MCP_TEST_RECIPIENTS);
-    any other recipient refuses the whole test.
+    any other recipient refuses the whole test, whether a subscriber or not.
 
     Args:
         campaign_id: ID of the campaign to test.
@@ -1910,6 +1961,9 @@ async def change_campaign_status(
         try:
             await client.change_campaign_status(campaign_id, status, *checks)
         except ListmonkAPIError as e:
+            saved = ((await client.get_campaign(campaign_id)).get("data") or {}).get("status")
+            if status == saved and not checks:
+                return f"Campaign {campaign_id} already has the status '{status}'. Nothing was changed."
             if status not in ("paused", "cancelled"):
                 raise
             raise ToolError(f"{e} If it is scheduled, set its status to draft to stop it.") from None
@@ -2052,7 +2106,8 @@ async def get_templates() -> str:
     """
     Get all email templates.
 
-    Returns a list of all templates with their IDs, names, types, and default status.
+    Returns a list of all templates with their IDs, names, types, default
+    status, and whether a campaign template has an unsubscribe link.
     """
     async def _get_templates_logic() -> str:
         client = get_client()
@@ -2069,7 +2124,7 @@ async def get_templates() -> str:
             default_marker = " (DEFAULT)" if t.get('is_default', False) else ""
             template_items.append(
                 f"- ID: {t.get('id')} | {t.get('name')} | "
-                f"Type: {t.get('type', 'campaign')}{default_marker}"
+                f"Type: {t.get('type', 'campaign')}{default_marker}{_unsubscribe_note(t)}"
             )
 
         return f"Found {len(templates)} templates:\n" + "\n".join(template_items)
@@ -2229,16 +2284,26 @@ async def preview_template_body(body: str, template_type: str = "campaign") -> s
 
 # Settings & System Tools
 @mcp.tool(annotations=_READ_ONLY_TOOL)
-async def get_settings() -> str:
+async def get_settings(prefix: str | None = None) -> str:
     """
-    Get the full server settings document.
+    Get the server settings.
 
     Note: secret fields (passwords, tokens) are masked as bullets in the response.
+
+    Args:
+        prefix: Only the settings whose key begins with this, such as "app." or
+            "smtp". Without it the whole document, which is long.
     """
     async def _get_settings_logic() -> str:
         client = get_client()
         result = await client.get_settings()
-        return f"Settings:\n{json.dumps(result.get('data', {}), ensure_ascii=False)}"
+        settings = result.get("data") or {}
+        if prefix:
+            groups = sorted({key.split(".")[0] for key in settings})
+            settings = {key: value for key, value in settings.items() if key.startswith(prefix)}
+            if not settings:
+                return f"No setting begins with {prefix!r}. The groups are: {', '.join(groups)}."
+        return f"Settings:\n{json.dumps(settings, ensure_ascii=False)}"
 
     return await safe_execute_async(_get_settings_logic)  # type: ignore[no-any-return]
 
