@@ -60,6 +60,10 @@ class ListmonkServerError(ListmonkAPIError):
     """A failure inside Listmonk, whose detail is withheld."""
 
 
+class ListmonkRefusal(ListmonkAPIError):
+    """Listmonk understood the request and refused it, so nothing was changed."""
+
+
 class PartialChange(ListmonkAPIError):
     """A later request failed after an earlier one had changed something."""
 
@@ -474,7 +478,7 @@ class ListmonkClient:
             if lost:
                 text = text.replace(_AGAIN, _MAYBE_DONE)
             raise ListmonkServerError(f"{text} (ref {ref})")
-        raise ListmonkAPIError(error_message)
+        raise ListmonkRefusal(error_message)
 
     # Health and Authentication
     async def health_check(self) -> dict[str, Any]:
@@ -929,7 +933,8 @@ class ListmonkClient:
                 data["body"] = body(camp.get("body") or "") if callable(body) else body
             if tags is not None:
                 data["tags"] = tags
-            if from_email:
+            if from_email is not None:
+                # Listmonk puts the sender of its settings in place of an empty one.
                 data["from_email"] = from_email
             if _is_past(camp.get("send_at")):
                 # Listmonk refuses every edit while the saved date is in the past.

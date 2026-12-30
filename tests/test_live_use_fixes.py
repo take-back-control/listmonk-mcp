@@ -48,6 +48,7 @@ class Listmonk:
             "template_id": 1, "lists": [{"id": 3, "name": "Harbour News"}], "body": "<p>Hi</p>"}
         self.writes: list[tuple[str, str, Any]] = []
         self.preview_error = ""
+        self.status_answer: httpx.Response | None = None
         self.preview = "<p>Hi</p>"
         self.people = [ADA, PLUS]
         self.queries: list[dict[str, str]] = []
@@ -57,6 +58,8 @@ class Listmonk:
         if request.method != "GET":
             body = json.loads(request.content) if request.content else None
             self.writes.append((request.method, path, body))
+            if path.endswith("/status") and self.status_answer:
+                return self.status_answer
             if path.endswith("/status") and body["status"] == "draft" and self.campaign["status"] == "draft":
                 return self.no(400, "Only scheduled campaigns can be saved as drafts.")
             if path.endswith("/status") and body["status"] in ("paused", "cancelled"):
@@ -204,6 +207,16 @@ class TestPeople:
         text = await _call("change_campaign_status", campaign_id=9, status="draft")
         assert text == "Campaign 9 already has the status 'draft'. Nothing was changed."
 
+    async def test_a_lost_answer_does_not_say_that_nothing_was_changed(self, listmonk: Listmonk) -> None:
+        listmonk.campaign["status"] = "paused"
+        listmonk.status_answer = httpx.Response(504)
+        with pytest.raises(ToolError, match="may have applied the change"):
+            await _call("change_campaign_status", campaign_id=9, status="paused")
+
+    async def test_an_empty_sender_is_sent(self, listmonk: Listmonk) -> None:
+        await _call("update_campaign", campaign_id=9, from_email="")
+        assert listmonk.writes[0][2]["from_email"] == ""
+
     async def test_the_sample_sender_is_named(self, listmonk: Listmonk) -> None:
         listmonk.campaign["from_email"] = "listmonk <noreply@listmonk.yoursite.com>"
         assert "sample one" in await _call("preview_existing_campaign", campaign_id=9)
@@ -219,11 +232,13 @@ class TestPeople:
         assert len(server._sample_settings(new)) == 3
         assert server._sample_settings({
             "smtp": [{"enabled": False, "host": "smtp.yoursite.com"}, {"enabled": True, "host": "mail.kanjo.sg"}],
-            "app.root_url": "https://localhost.kanjo.sg", "app.from_email": "a@kanjo.sg"}) == []
+            "app.root_url": "https://localhost.kanjo.sg", "app.from_email": "a@buildyoursite.com"}) == []
+        new["smtp"].append({"enabled": True, "host": "mail.kanjo.sg"})  # type: ignore[attr-defined]
+        assert "mail server (smtp)" in server._sample_settings(new)
 
     def test_a_template_without_an_unsubscribe_link_is_marked(self) -> None:
         assert server._unsubscribe_note({"body": "x"}) == " | no unsubscribe link"
-        for fine in ({"body": "{{ UnsubscribeURL }}"}, {"body": "x", "type": "tx"}, {}):
+        for fine in ({"body": "{{ UnsubscribeURL }}"}, {"body": "{{ ManageURL }}"}, {"body": "x", "type": "tx"}, {}):
             assert server._unsubscribe_note(fine) == ""
 
     async def test_a_preview_warns_of_links_to_this_computer(self, listmonk: Listmonk) -> None:

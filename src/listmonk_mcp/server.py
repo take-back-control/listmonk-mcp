@@ -35,6 +35,7 @@ from . import auth, metrics, send_gate, start_page, transport, views
 from .client import (
     ListmonkAPIError,
     ListmonkClient,
+    ListmonkRefusal,
     ListmonkServerError,
     PartialChange,
     SubscriberNotFound,
@@ -466,18 +467,18 @@ SubscriptionStatus = Literal["unconfirmed", "confirmed", "unsubscribed"]
 
 # Health Check Tool
 # The host in the sender and mail server of a new installation.
-_SAMPLE_HOST = "yoursite.com"
+_SAMPLE_HOST = re.compile(r"(?:^|[@.])yoursite\.com(?:$|[>\s])", re.IGNORECASE)
 
 
 def _sample_settings(settings: dict[str, Any]) -> list[str]:
     """The settings a new installation comes with, and readers would notice."""
     servers = [server for server in settings.get("smtp") or [] if server.get("enabled")]
     left = []
-    if not servers or all(_SAMPLE_HOST in str(server.get("host")) for server in servers):
+    if not servers or any(_SAMPLE_HOST.search(str(server.get("host"))) for server in servers):
         left.append("mail server (smtp)")
     if re.search(r"//(?:localhost|127\.0\.0\.1)(?:[:/]|$)", str(settings.get("app.root_url"))):
         left.append("address in links (app.root_url)")
-    if _SAMPLE_HOST in str(settings.get("app.from_email")):
+    if _SAMPLE_HOST.search(str(settings.get("app.from_email"))):
         left.append("sender (app.from_email)")
     return left
 
@@ -486,7 +487,8 @@ def _unsubscribe_note(template: dict[str, Any]) -> str:
     body = template.get("body")
     if template.get("type", "campaign") != "campaign" or not body:
         return ""
-    return "" if "UnsubscribeURL" in body else " | no unsubscribe link"
+    # The page to manage a subscription also ends it.
+    return "" if "UnsubscribeURL" in body or "ManageURL" in body else " | no unsubscribe link"
 
 
 @mcp.tool(annotations=_READ_ONLY_TOOL)
@@ -1731,7 +1733,7 @@ async def preview_existing_campaign(
                 "HTML template. Give it a template of type campaign without HTML, only "
                 "`{{ template \"content\" . }}` and an unsubscribe link `{{ UnsubscribeURL }}`."
             ))
-        if _SAMPLE_HOST in str(campaign.get("from_email")):
+        if _SAMPLE_HOST.search(str(campaign.get("from_email"))):
             parts.append(
                 "**Warning:** the sender is the sample one of a new installation. Set it with "
                 "from_email in update_campaign."
@@ -1960,11 +1962,16 @@ async def change_campaign_status(
         client = get_client()
         try:
             await client.change_campaign_status(campaign_id, status, *checks)
-        except ListmonkAPIError as e:
-            saved = ((await client.get_campaign(campaign_id)).get("data") or {}).get("status")
-            if status == saved and not checks:
+        except ListmonkRefusal as e:
+            if checks:
+                raise
+            try:
+                saved = ((await client.get_campaign(campaign_id)).get("data") or {}).get("status")
+            except ListmonkAPIError:
+                saved = None
+            if status == saved:
                 return f"Campaign {campaign_id} already has the status '{status}'. Nothing was changed."
-            if status not in ("paused", "cancelled"):
+            if status == "draft":
                 raise
             raise ToolError(f"{e} If it is scheduled, set its status to draft to stop it.") from None
         return f"Successfully changed campaign {campaign_id} status to '{status}'"
