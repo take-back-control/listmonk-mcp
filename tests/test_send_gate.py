@@ -214,9 +214,20 @@ class TestSubscriberWritesUseSafeRequests:
         httpx_mock.add_response(method="PUT", url=f"{URL}/api/subscribers/lists", json={"data": True},
                                 match_json={"ids": [7], "action": "add", "target_list_ids": [2],
                                             "status": "unconfirmed"})
+        httpx_mock.add_response(method="GET", url=f"{URL}/api/subscribers/7", json={"data": {
+            "id": 7, "lists": [{"id": 2, "name": "News", "subscription_status": "unconfirmed"}]}})
         result = await server.mcp.call_tool("patch_subscriber", {
             "subscriber_id": 7, "action": "add", "target_list_ids": [2], "status": "unconfirmed"})
-        assert "action=add" in _text(result)
+        assert _text(result).endswith("(action=add, lists [2]) | Lists: 2 (News) unconfirmed")
+
+    async def test_a_patch_is_done_even_if_its_result_cannot_be_read(
+        self, real_client: ListmonkClient, httpx_mock: HTTPXMock
+    ) -> None:
+        httpx_mock.add_response(method="PUT", url=f"{URL}/api/subscribers/lists", json={"data": True})
+        httpx_mock.add_response(method="GET", url=f"{URL}/api/subscribers/7", status_code=400, json={"message": "no"})
+        result = await server.mcp.call_tool("patch_subscriber", {
+            "subscriber_id": 7, "action": "add", "target_list_ids": [2], "status": "confirmed"})
+        assert _text(result).endswith("(action=add, lists [2])")
 
     async def test_patch_enable_is_a_patch_without_lists(
         self, real_client: ListmonkClient, httpx_mock: HTTPXMock

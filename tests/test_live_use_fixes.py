@@ -512,6 +512,11 @@ async def test_people_are_found_by_an_attribute(listmonk: Listmonk) -> None:
     assert (await _call("search_subscribers", attribute="CITY")).startswith("2 subscribers")
     assert "2, page 2" not in await _call("search_subscribers", attribute="city", page=2)
     assert all(set(query) == {"search", "page", "per_page"} for query in listmonk.queries)
+    both = await _call("search_subscribers", attributes={"CITY": "singapore", "likes": "rye"})
+    assert both.startswith("1 subscribers match") and "- ID: 7 |" in both
+    assert (await _call("search_subscribers", attributes={"city": "Singapore", "likes": "rum"})).startswith("0 ")
+    mixed = await _call("search_subscribers", attributes={"likes": "tea"}, attribute="city", value="Oslo")
+    assert mixed.startswith("0 ")
     assert "- ID: 7 |" in await _call("search_subscribers", value="rye", list_id=3)
     assert listmonk.queries[-1]["list_id"] == "3"
 

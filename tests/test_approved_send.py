@@ -281,5 +281,6 @@ async def test_a_list_swapped_in_at_the_last_moment_is_not_sent_to(
     monkeypatch.setattr(server, "_is_sender", lambda ctx: True)
     call = getattr(server, tool)(9, *args, subject=SUBJECT, ctx=None)
     _, refused = await asyncio.gather(server.update_campaign(9, lists=[8]), call, return_exceptions=True)
-    assert isinstance(refused, ToolError) and "may not be sent to" in str(refused)
+    assert isinstance(refused, ToolError) and "may not be sent to: " in str(refused)
+    assert "LISTMONK_MCP_SEND_LISTS" in str(refused)
     assert started == []

@@ -105,9 +105,14 @@ class TestWrongArguments:
         async with create_connected_server_and_client_session(_server(monkeypatch)) as client:
             answer = await client.call_tool(tool, args)
         assert answer.isError
-        assert answer.content[0].text == (  # type: ignore[union-attr]
-            f"{tool} did not run:\n- `{unknown}` is not an argument of this tool"
-        )
+        text = answer.content[0].text  # type: ignore[union-attr]
+        wrong, _, names = text.partition("\nIts arguments: ")
+        assert wrong == f"{tool} did not run:\n- `{unknown}` is not an argument of this tool"
+        # Only for the tool itself: a field inside an argument has other names.
+        assert names == {
+            "blocklist_bounced_subscribers": "none",
+            "list_bounces": "`page`, `per_page`, `campaign_id`, `source`",
+        }.get(tool, "")
 
 
 class TestView:

@@ -9,7 +9,7 @@ import re
 import sys
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
@@ -203,16 +203,20 @@ async def lifespan(app: Any) -> Any:
                 logger.warning(f"Error closing Listmonk client: {e}")
 
 
-def _wrong_arguments(name: str, error: ValidationError) -> str:
+def _wrong_arguments(name: str, error: ValidationError, known: Iterable[str]) -> str:
     """What is wrong with each argument, in one line each and without its value."""
     lines = []
+    surplus = False
     for problem in error.errors(include_url=False, include_input=False, include_context=False):
         field = ".".join(str(part) for part in problem["loc"])
         text = {
             "missing": "is missing",
             "extra_forbidden": "is not an argument of this tool",
         }.get(problem["type"], problem["msg"])
+        surplus |= problem["type"] == "extra_forbidden" and len(problem["loc"]) == 1
         lines.append(f"- `{field}` {text[:1].lower()}{text[1:]}")
+    if surplus:
+        lines.append(f"Its arguments: {', '.join(f'`{one}`' for one in known) or 'none'}")
     return "\n".join([f"{name} did not run:", *lines])
 
 
@@ -231,7 +235,8 @@ class InstrumentedFastMCP(FastMCP):
         # and unbounded. Collapsing every miss onto a single label keeps the
         # metric's cardinality bounded by the tool table, which is the property
         # the module docstring in `metrics` claims.
-        label = name if self._tool_manager.get_tool(name) is not None else UNKNOWN_TOOL
+        tool = self._tool_manager.get_tool(name)
+        label = name if tool is not None else UNKNOWN_TOOL
         started = time.perf_counter()
         views.begin()
         try:
@@ -240,7 +245,8 @@ class InstrumentedFastMCP(FastMCP):
             metrics.record_tool_call(label, "error", time.perf_counter() - started)
             cause = error.__cause__
             if isinstance(cause, ValidationError) and cause.title == f"{name}Arguments":
-                raise ToolError(_wrong_arguments(name, cause)) from None
+                known = tool.parameters.get("properties", {}) if tool is not None else {}
+                raise ToolError(_wrong_arguments(name, cause, known)) from None
             raise
         metrics.record_tool_call(label, "ok", time.perf_counter() - started)
         return result  # type: ignore[no-any-return]
@@ -558,11 +564,25 @@ def _subscriber_row(sub: dict[str, Any]) -> str:
     )
 
 
-def _attributes(sub: dict[str, Any], first: str | None = None) -> str:
+def _has_attribute(attribs: Any, name: str | None, value: str | None) -> bool:
+    """Compared here: Listmonk finds attributes only by SQL, which this server never sends."""
+    if isinstance(attribs, list):
+        return any(_has_attribute(one, name, value) for one in attribs)
+    if not isinstance(attribs, dict):
+        return False
+    for key, stored in attribs.items():
+        if name is None or name.strip().casefold() == key.strip().casefold():
+            texts = [str(one).strip().casefold() for one in (stored if isinstance(stored, list) else [stored])]
+            if value is None or value.strip().casefold() in texts:
+                return True
+    return any(_has_attribute(one, name, value) for one in attribs.values())
+
+
+def _attributes(sub: dict[str, Any], *first: str) -> str:
     """`` | city: Singapore``, short values only: get_subscriber_by_email has all."""
     shown = ""
-    asked = (first or "").strip().casefold()
-    entries = sorted((sub.get("attribs") or {}).items(), key=lambda entry: entry[0].casefold() != asked)
+    asked = {name.strip().casefold() for name in first}
+    entries = sorted((sub.get("attribs") or {}).items(), key=lambda entry: entry[0].strip().casefold() not in asked)
     for key, value in entries[:10]:
         text = _outside(value)
         if len(text) > 60:
@@ -892,6 +912,7 @@ async def patch_subscriber(
 ) -> str:
     """
     Patch a subscriber's lists or status (more surgical than update_subscriber).
+    Sends no email, not even for a double opt-in list. Answers with the lists afterwards.
 
     Args:
         subscriber_id: ID of the subscriber to patch.
@@ -929,7 +950,13 @@ async def patch_subscriber(
             )
         note = f". {_ADD_NOTE}" if normalized == "add" and status is None else ""
         where = f", lists {target_list_ids}" if normalized in ("add", "remove", "unsubscribe") else ""
-        return f"Successfully patched subscriber {label} (action={normalized}{where}){note}"
+        after = ""
+        if where:
+            try:
+                after = _subscriptions((await client.get_subscriber(subscriber_id)).get("data") or {})
+            except ListmonkAPIError:
+                pass  # The change is made; only the view of it is missing.
+        return f"Successfully patched subscriber {label} (action={normalized}{where}){note}{after}"
 
     return await safe_execute_async(_patch_logic)  # type: ignore[no-any-return]
 
@@ -977,6 +1004,7 @@ async def manage_subscriber_lists(
 ) -> str:
     """
     Add, remove or unsubscribe several subscribers at once; for one, use patch_subscriber.
+    Sends no email, not even for a double opt-in list.
 
     Args:
         subscriber_ids: Subscriber IDs to update.
@@ -1222,7 +1250,8 @@ async def get_import_status() -> str:
 async def get_subscriber_by_email(email: str) -> str:
     """
     Find a subscriber by email address: ID, name, status, lists with the
-    subscription status of each, and attributes.
+    subscription status of each, and attributes. For all that is stored about
+    a person, also call get_subscriber_activity and get_subscriber_bounces.
 
     Args:
         email: The exact email address. For part of one, use search_subscribers.
@@ -1267,6 +1296,7 @@ async def search_subscribers(
     per_page: int = 20,
     attribute: str | None = None,
     value: str | None = None,
+    attributes: dict[str, str] | None = None,
     list_id: int | None = None,
 ) -> str:
     """
@@ -1280,25 +1310,16 @@ async def search_subscribers(
         attribute: Only people with this attribute, such as "city"
         value: What the attribute must be, such as "Singapore"; upper and lower
             case do not matter. Without `attribute`, any attribute may have it.
+        attributes: Several attributes that must all match, such as
+            {"city": "Berlin", "bread": "rye"}
         list_id: Only people on this list, whatever their status there
     """
-    name = None if attribute is None else attribute.strip().casefold()
+    wanted: list[tuple[str | None, str | None]] = list((attributes or {}).items())
+    if attribute is not None or value is not None:
+        wanted.append((attribute, value))
 
-    def has_attribute(sub: dict[str, Any]) -> bool:
-        """Compared here: Listmonk finds attributes only by SQL, which this server never sends."""
-        def found(attribs: Any) -> bool:
-            if isinstance(attribs, list):
-                return any(map(found, attribs))
-            if not isinstance(attribs, dict):
-                return False
-            for key, stored in attribs.items():
-                if name in (None, key.strip().casefold()):
-                    texts = [str(one).strip().casefold() for one in (stored if isinstance(stored, list) else [stored])]
-                    if value is None or value.strip().casefold() in texts:
-                        return True
-            return any(map(found, attribs.values()))
-
-        return found(sub.get("attribs"))
+    def matches(sub: dict[str, Any]) -> bool:
+        return all(_has_attribute(sub.get("attribs"), key, text) for key, text in wanted)
 
     async def _by_attribute_logic() -> str:
         client = get_client()
@@ -1307,7 +1328,7 @@ async def search_subscribers(
         for number in range(1, 21):
             data = (await client.search_subscribers(text, page=number, per_page=500, list_id=list_id)).get("data") or {}
             rows = data.get("results") or []
-            found += filter(has_attribute, rows)
+            found += filter(matches, rows)
             read, total = read + len(rows), data.get("total") or 0
             if not rows or read >= total:
                 break
@@ -1316,10 +1337,10 @@ async def search_subscribers(
         rest = f". Only the first {read} of {total} people were read; narrow it with text" if read < total else ""
         return "\n".join([
             f"{len(found)} subscribers match (showing {len(shown)}, page {page}){rest}",
-            *(_subscriber_row(sub) + _subscriptions(sub) + _attributes(sub, attribute) for sub in shown),
+            *(_subscriber_row(sub) + _subscriptions(sub) + _attributes(sub, *(key for key, _ in wanted if key)) for sub in shown),
         ])
 
-    if attribute is not None or value is not None:
+    if wanted:
         return await safe_execute_async(_by_attribute_logic)  # type: ignore[no-any-return]
 
     async def _search_logic() -> str:
@@ -1476,7 +1497,7 @@ async def get_list_subscribers_tool(
     Get subscribers for a specific mailing list. "Status" is that of the person,
     "Subscription" that on this list; attributes such as a city follow. Unsubscribed and blocklisted people get no
     campaigns; disabled people do. Unconfirmed people get them on a single
-    opt-in list, not on a double opt-in one.
+    opt-in list, not on a double opt-in one. "changed meanwhile": the person left the list during the call.
 
     Args:
         list_id: ID of the mailing list
@@ -1500,7 +1521,7 @@ async def get_list_subscribers_tool(
         for sub in subscribers:
             subscription = next(
                 (e.get("subscription_status") for e in sub.get("lists") or [] if e.get("id") == list_id),
-                "unknown",
+                "changed meanwhile",
             )
             rows.append(f"{_subscriber_row(sub)} | Subscription: {subscription}{_attributes(sub)}")
         return "\n".join([f"List {list_id}: {total} subscribers (showing {len(subscribers)}, page {page})", *rows])
@@ -1770,7 +1791,9 @@ async def create_campaign(
         lists: List of mailing list IDs to send to
         type: Campaign type (regular, optin)
         content_type: Content type
-        body: Campaign content body
+        body: Campaign content body. {{ .Subscriber.FirstName }} is the reader's first name,
+            {{ .Subscriber.Attribs.city }} an attribute, {{ UnsubscribeURL }} the unsubscribe
+            link, which most templates have already.
         template_id: Template of type campaign. Without it the default one.
             For content_type plain it must have no HTML: readers would see the code.
             For content_type visual it must be of type campaign_visual, with no body: its content

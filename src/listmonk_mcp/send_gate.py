@@ -114,7 +114,13 @@ def check_campaign_send(
     if None in lists:  # how Listmonk returns a list deleted since
         reason = "the campaign names a deleted list"
     elif not lists or not lists <= allowed_lists:
-        reason = "the campaign targets a list that may not be sent to"
+        barred = ", ".join(str(one) for one in sorted(lists - allowed_lists, key=str))
+        reason = (
+            f"the campaign targets a list that may not be sent to: {barred}. Whoever runs this "
+            "server adds the ID to LISTMONK_MCP_SEND_LISTS"
+            if barred
+            else "the campaign has no list"
+        )
     elif subject is None or subject.strip() != str(campaign.get("subject") or "").strip():
         reason = "the subject named does not match the campaign's subject"
     elif campaign.get("status") == "scheduled":

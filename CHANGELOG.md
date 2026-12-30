@@ -12,9 +12,13 @@ public release; its changes are relative to 0.4.1.
 - `check_listmonk_health` names settings that still have the sample values of a new installation: mail server, address in links, sender.
 - `get_settings` takes `prefix` for one group of settings, such as `smtp`.
 - `get_templates` marks a campaign template without an unsubscribe link.
+- `search_subscribers` takes `attributes`, several that must all match, such as city and bread.
 
 ### Changed
 
+- A refused campaign names the list and the setting that allows it, `LISTMONK_MCP_SEND_LISTS`.
+- A call with an argument that a tool does not have gets the names of the right ones.
+- `patch_subscriber` answers with the lists of the person afterwards.
 - A refused test send names the setting that allows an address, `LISTMONK_MCP_TEST_RECIPIENTS`, and says that adding a subscriber does not help.
 - `change_campaign_status` says so when the campaign already has the status asked for. Before, a draft set to draft was an error.
 - `remove_subscriber` says what it deletes, and `preview_existing_campaign` that its reader is made up.
