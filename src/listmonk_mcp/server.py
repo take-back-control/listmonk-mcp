@@ -1452,8 +1452,9 @@ async def get_mailing_lists() -> str:
     Returns their IDs, names, subscriber counts, types, opt-in, status, tags and creation dates.
     The first count includes people who unsubscribed; "Get campaigns" leaves them out, and on a
     double opt-in list also those who have not confirmed. Someone blocklisted who was added
-    afterwards still counts but gets nothing; get_campaign counts exactly. "May be sent to" says whether this
-    server can send to the list; it is missing when the server sends nothing.
+    afterwards still counts but gets nothing; get_campaign counts exactly for a draft to at most
+    1000 people. "May be sent to" says whether this server can send to the list; it is missing
+    when the server sends nothing.
     """
     async def _get_lists_logic() -> str:
         client = get_client()
