@@ -832,14 +832,25 @@ class ListmonkClient:
         subject: str,
         lists: list[int],
         type: str = "regular",
-        content_type: str = "richtext",
+        content_type: str | None = None,
         body: str | None = None,
         template_id: int | None = None,
         tags: list[str] | None = None,
         from_email: str | None = None,
+        copy_of: int | None = None,
     ) -> dict[str, Any]:
-        """Create a new campaign."""
+        """Create a new campaign, from the saved one ``copy_of`` if given."""
         await self._check_lists(lists)
+        base: dict[str, Any] = {}
+        if copy_of is not None:
+            base = (await self.get_campaign(copy_of)).get("data") or {}
+            saved_type = base.get("content_type") or "richtext"
+            if content_type not in (None, saved_type) and not body:
+                raise RequestValidationError(
+                    f"Campaign {copy_of} is {saved_type}. For another content_type give the body too. "
+                    "Nothing was created."
+                )
+        content_type = content_type or base.get("content_type") or "richtext"
         if template_id is not None:
             await self._check_template(template_id, content_type, imports=not body)
         data: dict[str, Any] = {
@@ -848,8 +859,15 @@ class ListmonkClient:
             "lists": lists,
             "type": type,
             "content_type": content_type,
-            "tags": tags or []
+            "tags": (base.get("tags") if tags is None else tags) or []
         }
+        if base:
+            data["media"] = self._saved_campaign_fields(base)["media"]
+            data["attribs"] = base.get("attribs") or {}
+            kept = ["messenger", "headers", "from_email", "template_id"]
+            # A new body has no use for the old plain text or the old blocks.
+            kept += [] if body else ["body", "body_source", "altbody"]
+            data |= {key: base[key] for key in kept if base.get(key)}
 
         if body:
             data["body"] = body

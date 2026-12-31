@@ -457,7 +457,7 @@ async def test_a_wrong_value_is_answered_with_the_allowed_ones(
 
 
 async def test_the_list_overview_shows_what_tidying_up_needs(listmonk: Listmonk) -> None:
-    assert ("- ID: 3 | Harbour News | Subscribers: 2 (confirmed 57, unconfirmed 2, unsubscribed 8) | Type: public | Opt-in: double | "
+    assert ("- ID: 3 | Harbour News | Subscribers: 2 (confirmed 57, unconfirmed 2, unsubscribed 8) | Get campaigns: 57 | Type: public | Opt-in: double | "
             "Status: archived | Tags: old | Created: 2024-05-06") in await _call("get_mailing_lists")
 
 
@@ -521,6 +521,66 @@ async def test_people_are_found_by_an_attribute(listmonk: Listmonk) -> None:
     assert listmonk.queries[-1]["list_id"] == "3"
 
 
+async def test_people_of_a_list_are_counted_by_their_status_there(listmonk: Listmonk) -> None:
+    there = {**PLUS, "lists": [{"id": 3, "subscription_status": "confirmed"}, {"id": 4, "subscription_status": "unsubscribed"}]}
+    listmonk.people = [{**ADA, "attribs": {"likes": "rye"}}, {**there, "attribs": {"likes": "rye"}}]
+    text = await _call("search_subscribers", attribute="likes", list_id=3)
+    assert text.startswith("2 subscribers match (showing 2, page 1); on the list: confirmed 1, unsubscribed 1\n")
+    text = await _call("search_subscribers", list_id=3, subscription_status="confirmed")
+    assert text.startswith("1 subscribers match") and "- ID: 8 |" in text
+    assert "needs list_id" in await _refused(listmonk, "search_subscribers", subscription_status="confirmed")
+
+
+async def test_one_attribute_is_set_for_several_people(listmonk: Listmonk) -> None:
+    text = await _call("update_subscribers", subscriber_ids=[7, 8, 7], attributes={"shop": "Berlin"})
+    assert text == "Set shop for 2 of 2 people."
+    assert [(method, path, body["attribs"]) for method, path, body in listmonk.writes] == [
+        ("PATCH", "/subscribers/7", {"shop": "Berlin"}), ("PATCH", "/subscribers/8", {"shop": "Berlin"})]
+    assert all("lists" not in body for _, _, body in listmonk.writes)
+
+
+async def test_setting_an_attribute_names_who_was_missed(monkeypatch: pytest.MonkeyPatch) -> None:
+    tried = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        number = int(request.url.path.rpartition("/")[2])
+        tried.append(number)
+        status = 200 if number == 1 else 400 if number == 2 else 500
+        return httpx.Response(status, json={"data": True} if status == 200 else {"message": "Subscriber not found."})
+
+    client = ListmonkClient(Config(url="http://listmonk.test", username="u", password="p", max_retries=0))
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(server, "get_client", lambda: client)
+    text = await _call("update_subscribers", subscriber_ids=[1, 2, 3, 4, 5, 6, 7], attributes={"a": 1})
+    assert text.startswith("Set a for 1 of 7 people.\nNot changed:\n- ID 2: ")
+    assert "three times in a row: IDs [6, 7]" in text and tried == [1, 2, 3, 4, 5]
+
+
+async def test_a_campaign_starts_from_another(listmonk: Listmonk) -> None:
+    listmonk.campaign |= {"from_email": "Bakery <news@kanjo.sg>", "tags": ["old"], "altbody": "Hi",
+                          "media": [{"id": 5}], "attribs": {"a": 1}, "headers": [{"X-A": "1"}], "status": "finished"}
+    text = await _call("create_campaign", name="Easter", subject="Easter", lists=[3], copy_of=9)
+    assert " from campaign 9 as a draft" in text
+    method, path, sent = listmonk.writes.pop()
+    assert (method, path) == ("POST", "/campaigns")
+    assert sent == {"name": "Easter", "subject": "Easter", "lists": [3], "type": "regular", "content_type": "html",
+                    "tags": ["old"], "body": "<p>Hi</p>", "altbody": "Hi", "template_id": 1, "media": [5],
+                    "attribs": {"a": 1}, "headers": [{"X-A": "1"}], "from_email": "Bakery <news@kanjo.sg>"}
+    await _call("create_campaign", name="E", subject="E", lists=[3], copy_of=9, body="New", tags=[])
+    sent = listmonk.writes.pop()[2]
+    assert sent["body"] == "New" and "altbody" not in sent and sent["tags"] == []
+    assert "give the body too" in await _refused(
+        listmonk, "create_campaign", name="E", subject="E", lists=[3], copy_of=9, content_type="plain")
+
+
+async def test_a_list_says_whether_it_may_be_sent_to(listmonk: Listmonk, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert "May be sent to" not in await _call("get_mailing_lists")
+    monkeypatch.setattr(server._config, "send_lists", "4")
+    assert "May be sent to: no" in await _call("get_mailing_lists")
+    monkeypatch.setattr(server._config, "send_lists", "3")
+    assert "May be sent to: yes" in await _call("get_mailing_lists")
+
+
 async def test_an_unreachable_listmonk_ends_the_batch(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
 
@@ -562,6 +622,7 @@ async def test_several_people_are_added_in_one_call(monkeypatch: pytest.MonkeyPa
         {"email": ADA["email"], "name": "Other"}, {"email": "broken", "name": "B"}])
     assert text.startswith("Added to lists [3] as unconfirmed. That is enough") and "- ID: 40 | ola@kanjo.sg" in text
     assert "was on list 3 already: unsubscribed, not changed" in text
+    assert "Not added again, because they had unsubscribed: IDs [7]. For someone who asked" in text
     assert "1 not added:\n- broken: " in text
     # Ada unsubscribed from list 3 and stays so.
     assert [body for method, body in writes if method == "PUT"] == [

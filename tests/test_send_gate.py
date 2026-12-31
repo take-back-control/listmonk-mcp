@@ -297,6 +297,7 @@ SUBSCRIBER_WRITES = [
     ("add_subscribers", {"people": [{"email": "a@example.test", "name": "a"}], "lists": [1, 2]}),
     ("update_subscriber", {"subscriber_id": 7, "name": "n", "lists": [1, 2, 9]}),
     ("update_subscriber", {"subscriber_id": 7, "lists": []}),
+    ("update_subscribers", {"subscriber_ids": [7, 8], "attributes": {"x": 1}}),
     ("update_subscriber", {"subscriber_id": 7, "status": "enabled", "attributes": {"x": 1}}),
     ("change_subscriber_status", {"subscriber_id": 7, "status": "disabled"}),
     ("patch_subscriber", {"subscriber_id": 7, "action": "add", "target_list_ids": [2], "status": "unconfirmed"}),

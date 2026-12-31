@@ -53,6 +53,7 @@ EXPECTED_HINTS: dict[str, tuple[bool, bool, bool, bool]] = {
     "add_subscriber": (False, False, False, False),
     "add_subscribers": (False, False, False, False),
     "update_subscriber": (False, True, True, False),
+    "update_subscribers": (False, True, True, False),
     "remove_subscriber": (False, True, True, False),
     "change_subscriber_status": (False, True, True, False),
     "patch_subscriber": (False, True, True, False),

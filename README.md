@@ -77,6 +77,7 @@ package, not this fork. Use the container image or run it from source.
 | `update_mailing_list` | write · destructive | Update an existing mailing list. |
 | `update_setting` | write · destructive | Update a single settings key, except mail server, messenger, login, admin-page, public script, bounce, upload and sending speed settings, which are changed in the Listmonk admin pages. Refuses values Listmonk could not start with. |
 | `update_subscriber` | write · destructive | Update the given fields of a subscriber. |
+| `update_subscribers` | write · destructive | Set the same attributes for up to 100 people in one call. |
 | `update_template` | write · destructive | Update an existing email template. To make it the default, use set_default_template. |
 | `upload_media_file` | write · additive | Upload an image (jpg, jpeg, png, gif, webp, svg) to Listmonk. |
 

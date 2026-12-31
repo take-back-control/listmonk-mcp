@@ -676,6 +676,13 @@ async def add_subscriber(
     return await safe_execute_async(_add_subscriber_logic)  # type: ignore[no-any-return]
 
 
+def _is_down(error: ListmonkAPIError) -> bool:
+    """Whether the next person would fail too. A refused one says nothing about the next."""
+    return isinstance(error, ListmonkServerError) or any(
+        said in str(error) for said in ("Try again", "may have applied", "web page instead")
+    )
+
+
 class Person(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -727,11 +734,7 @@ async def add_subscribers(
                 in_a_row = 0
             except ListmonkAPIError as e:
                 failed.append(f"- {_outside(email)}: {e}")
-                # A refused address says nothing about the next one.
-                down = isinstance(e, ListmonkServerError) or any(
-                    said in str(e) for said in ("Try again", "may have applied", "web page instead")
-                )
-                in_a_row = in_a_row + 1 if down else 0
+                in_a_row = in_a_row + 1 if _is_down(e) else 0
             if in_a_row == 3:
                 reason = "not tried, because Listmonk failed three times in a row"
                 failed += [f"- {_outside(p.email)}: {reason}" for p in people[at + 1 :]]
@@ -761,6 +764,12 @@ async def add_subscribers(
         added = bool(new) or any(set(lists) - set(on) for on in there_on.values())
         if added and not broken:
             said.append(f"Added to lists {lists} as {label}{note}. No opt-in email was sent.")
+            left = [i for i, on in there_on.items() if any(on.get(n) == "unsubscribed" for n in lists)]
+            if left:
+                said.append(
+                    f"Not added again, because they had unsubscribed: IDs {left}. For someone who asked to "
+                    'come back use patch_subscriber with action "add" and status "confirmed".'
+                )
         elif not broken:
             said.append(f"Nobody was added to lists {lists}.")
         if new:
@@ -852,6 +861,47 @@ async def update_subscriber(
         return f"Successfully updated subscriber {subscriber_id}{what}{note}"
 
     return await safe_execute_async(_update_subscriber_logic)  # type: ignore[no-any-return]
+
+
+@mcp.tool(annotations=_OVERWRITE_TOOL)
+async def update_subscribers(
+    subscriber_ids: Annotated[list[int], Field(min_length=1, max_length=100)],
+    attributes: Annotated[dict[str, Any], Field(min_length=1)],
+) -> str:
+    """
+    Set the same attributes for up to 100 people in one call, such as
+    {"shop": "Berlin"}. Their other attributes, names and lists stay.
+
+    Args:
+        subscriber_ids: IDs of the subscribers
+        attributes: Attributes to add or change; the old value is replaced
+    """
+    async def _update_many_logic() -> str:
+        client = get_client()
+        ids = list(dict.fromkeys(subscriber_ids))
+        done: list[int] = []
+        failed: list[str] = []
+        in_a_row = 0
+        for at, number in enumerate(ids):
+            try:
+                await client.update_subscriber(subscriber_id=number, attribs=attributes)
+                done.append(number)
+                in_a_row = 0
+            except ListmonkAPIError as e:
+                failed.append(f"- ID {number}: {e}")
+                in_a_row = in_a_row + 1 if _is_down(e) else 0
+            if in_a_row == 3:
+                rest = ids[at + 1 :]
+                failed += [f"- not tried, because Listmonk failed three times in a row: IDs {rest}"] if rest else []
+                break
+        said = [f"Set {', '.join(attributes)} for {len(done)} of {len(ids)} people."]
+        if failed:
+            said += ["Not changed:", *failed]
+        if not done:
+            raise ToolError("\n".join(said))
+        return "\n".join(said)
+
+    return await safe_execute_async(_update_many_logic)  # type: ignore[no-any-return]
 
 
 @mcp.tool(annotations=_OVERWRITE_TOOL)
@@ -1298,6 +1348,7 @@ async def search_subscribers(
     value: str | None = None,
     attributes: dict[str, str] | None = None,
     list_id: int | None = None,
+    subscription_status: Literal["confirmed", "unconfirmed", "unsubscribed"] | None = None,
 ) -> str:
     """
     Find subscribers by part of their name or email address, on any list or none,
@@ -1312,13 +1363,22 @@ async def search_subscribers(
             case do not matter. Without `attribute`, any attribute may have it.
         attributes: Several attributes that must all match, such as
             {"city": "Berlin", "bread": "rye"}
-        list_id: Only people on this list, whatever their status there
+        list_id: Only people on this list, whatever their status there. With an attribute
+            the answer counts each status; unsubscribed people get no campaigns.
+        subscription_status: Only people with this status on the list of `list_id`
     """
+    if subscription_status is not None and list_id is None:
+        raise ToolError("subscription_status needs list_id: the status is that on one list")
     wanted: list[tuple[str | None, str | None]] = list((attributes or {}).items())
     if attribute is not None or value is not None:
         wanted.append((attribute, value))
 
+    def status_there(sub: dict[str, Any]) -> str:
+        return next((str(on.get("subscription_status")) for on in sub.get("lists") or [] if on.get("id") == list_id), "unknown")
+
     def matches(sub: dict[str, Any]) -> bool:
+        if subscription_status is not None and status_there(sub) != subscription_status:
+            return False
         return all(_has_attribute(sub.get("attribs"), key, text) for key, text in wanted)
 
     async def _by_attribute_logic() -> str:
@@ -1335,12 +1395,14 @@ async def search_subscribers(
         start = (max(page, 1) - 1) * max(per_page, 1)
         shown = found[start : start + max(per_page, 1)]
         rest = f". Only the first {read} of {total} people were read; narrow it with text" if read < total else ""
+        parts = Counter(map(status_there, found)) if list_id is not None else {}
+        split = "; on the list: " + ", ".join(f"{k} {v}" for k, v in sorted(parts.items())) if parts else ""
         return "\n".join([
-            f"{len(found)} subscribers match (showing {len(shown)}, page {page}){rest}",
+            f"{len(found)} subscribers match (showing {len(shown)}, page {page}){split}{rest}",
             *(_subscriber_row(sub) + _subscriptions(sub) + _attributes(sub, *(key for key, _ in wanted if key)) for sub in shown),
         ])
 
-    if wanted:
+    if wanted or subscription_status is not None:
         return await safe_execute_async(_by_attribute_logic)  # type: ignore[no-any-return]
 
     async def _search_logic() -> str:
@@ -1362,14 +1424,32 @@ def _list_size(lst: dict[str, Any]) -> str:
     return f"{lst.get('subscriber_count', 0)}" + (f" ({parts})" if parts else "")
 
 
+def _gets_campaigns(lst: dict[str, Any]) -> str:
+    """How many of them a campaign reaches."""
+    counts = lst.get("subscriber_statuses")
+    if counts is None:
+        return ""
+    out = {"unsubscribed", "unconfirmed"} if lst.get("optin") == "double" else {"unsubscribed"}
+    return f" | Get campaigns: {sum(v for k, v in counts.items() if k not in out)}"
+
+
+def _may_be_sent(list_id: Any) -> str:
+    """Said only where this server may send at all."""
+    allowed = _config.send_list_set() if _config is not None else frozenset()
+    if not allowed:
+        return ""
+    return f" | May be sent to: {'yes' if list_id in allowed else 'no'}"
+
+
 @mcp.tool(annotations=_READ_ONLY_TOOL)
 async def get_mailing_lists() -> str:
     """
     Get all mailing lists.
 
     Returns their IDs, names, subscriber counts, types, opt-in, status, tags and creation dates.
-    The count includes people who unsubscribed or are blocklisted; they get no campaigns. On a
-    double opt-in list only confirmed people do.
+    The first count includes people who unsubscribed; "Get campaigns" leaves them out, and on a
+    double opt-in list also those who have not confirmed. "May be sent to" says whether this
+    server can send to the list; it is missing when the server sends nothing.
     """
     async def _get_lists_logic() -> str:
         client = get_client()
@@ -1385,7 +1465,7 @@ async def get_mailing_lists() -> str:
         for lst in lists:
             list_items.append(
                 f"- ID: {lst.get('id')} | {lst.get('name')} | "
-                f"Subscribers: {_list_size(lst)} | "
+                f"Subscribers: {_list_size(lst)}{_gets_campaigns(lst)}{_may_be_sent(lst.get('id'))} | "
                 f"Type: {lst.get('type', 'unknown')} | "
                 f"Opt-in: {lst.get('optin', 'unknown')} | "
                 f"Status: {lst.get('status', 'unknown')} | "
@@ -1776,11 +1856,12 @@ async def create_campaign(
     subject: str,
     lists: list[int],
     type: Literal["regular", "optin"] = "regular",
-    content_type: Literal["richtext", "html", "markdown", "plain", "visual"] = "richtext",
+    content_type: Literal["richtext", "html", "markdown", "plain", "visual"] | None = None,
     body: str | None = None,
     template_id: int | None = None,
     tags: list[str] | None = None,
     from_email: str | None = None,
+    copy_of: int | None = None,
 ) -> str:
     """
     Create an email campaign as a draft. Nothing is sent.
@@ -1790,7 +1871,7 @@ async def create_campaign(
         subject: Email subject line
         lists: List of mailing list IDs to send to
         type: Campaign type (regular, optin)
-        content_type: Content type
+        content_type: Content type, richtext if left out
         body: Campaign content body. {{ .Subscriber.FirstName }} is the reader's first name,
             {{ .Subscriber.Attribs.city }} an attribute, {{ UnsubscribeURL }} the unsubscribe
             link, which most templates have already.
@@ -1800,6 +1881,9 @@ async def create_campaign(
             is copied into the campaign.
         tags: Campaign tags
         from_email: Sender, such as "Bakery <news@example.org>". Without it the one from the settings.
+        copy_of: ID of a campaign to start from. Its text, content type, template, sender, tags,
+            headers and attachments are taken over unless given here; replace_in_campaign_body
+            then changes single words. That campaign stays as it is.
     """
     async def _create_campaign_logic() -> str:
         client = get_client()
@@ -1811,15 +1895,17 @@ async def create_campaign(
             content_type=content_type,
             body=body,
             template_id=template_id,
-            tags=tags or [],
+            tags=tags,
             from_email=from_email,
+            copy_of=copy_of,
         )
 
         campaign_data = result.get("data", {})
         campaign_id = campaign_data.get("id", "unknown")
         sender = campaign_data.get("from_email")
         return (
-            f"Successfully created campaign '{name}' (ID: {campaign_id}) as a draft for "
+            f"Successfully created campaign '{name}' (ID: {campaign_id})"
+            f"{f' from campaign {copy_of}' if copy_of is not None else ''} as a draft for "
             f"{_campaign_list_names(campaign_data) or lists}{f', from {sender}' if sender else ''}; "
             "nothing was sent"
         )
@@ -1873,7 +1959,9 @@ async def update_campaign(
 async def send_campaign(campaign_id: int, subject: str, ctx: Context) -> str:  # type: ignore[type-arg]
     """
     Send a campaign to its lists now. Only for the separate send identity,
-    after a person approved this campaign; refused for every other caller.
+    after a person approved this campaign; refused for every other caller, and
+    for a campaign to a list this server may not send to: see "May be sent to"
+    in get_mailing_lists.
 
     Args:
         campaign_id: ID of the campaign to send
@@ -1895,7 +1983,8 @@ async def schedule_campaign(campaign_id: int, send_at: str, subject: str, ctx: C
     """
     Schedule a campaign for future delivery. Only for the separate send
     identity, after a person approved this campaign; refused for every other
-    caller.
+    caller, and for a campaign to a list this server may not send to: see
+    "May be sent to" in get_mailing_lists.
 
     Args:
         campaign_id: ID of the campaign to schedule
