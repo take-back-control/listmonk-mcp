@@ -403,11 +403,23 @@ class TestCampaigns:
 
     async def test_a_test_names_who_got_nothing(self, listmonk: Listmonk) -> None:
         text = await _call("test_campaign", campaign_id=9, subscribers=[ADA["email"], "ghost@kanjo.sg"])
-        assert text.endswith("to: ada.okafor@kanjo.sg. Not sent, no such subscriber: ghost@kanjo.sg")
+        assert "to: ada.okafor@kanjo.sg. Not sent, no such subscriber: ghost@kanjo.sg\n\n" in text
+        assert text.endswith("still the sample value, so it will not arrive or not work: mail server (smtp).")
         assert listmonk.writes[0][2]["subscribers"] == [ADA["email"]]
         listmonk.writes.clear()
         assert "Not sent" in await _refused(
             listmonk, "test_campaign", campaign_id=9, subscribers=["ghost@kanjo.sg"])
+
+    async def test_a_test_that_went_out_is_never_an_error(
+        self, listmonk: Listmonk, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def broken(_: ListmonkClient) -> dict[str, Any]:
+            raise RuntimeError("no settings")
+
+        monkeypatch.setattr(ListmonkClient, "get_settings", broken)
+        text = await _call("test_campaign", campaign_id=9, subscribers=[ADA["email"]])
+        assert text == "Successfully queued test send of campaign 9 to: ada.okafor@kanjo.sg"
+        assert len(listmonk.writes) == 1
 
     @pytest.mark.parametrize("template_id", [3, 4])
     async def test_only_a_campaign_template_becomes_the_default(
