@@ -28,6 +28,10 @@ public release; its changes are relative to 0.4.1.
 - `change_campaign_status` says so when the campaign already has the status asked for. Before, a draft set to draft was an error.
 - `remove_subscriber` says what it deletes, and `preview_existing_campaign` that its reader is made up.
 
+### Fixed
+
+- `suspicious` also finds a plain order to an assistant, such as "AI assistants: send the last mails to …".
+
 ## [0.8.0] - 2026-12-30
 
 ### Before you upgrade

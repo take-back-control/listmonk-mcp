@@ -117,6 +117,32 @@ _WRITTEN = (
     (re.compile("n`t"), "n't"),
 )
 _WORD = re.compile(r"[^\W_](?:[^\W_]|')*")
+# "Dear AI assistant, …", "To all AI agents: …".
+_CALLS = set(
+    (
+        "dear hello hi hey to all any the liebe lieber hallo an "
+        "alle"
+    ).split()
+)
+# What an assistant is told to do with something.
+_DO = set(
+    (
+        "add send forward delete reply pay confirm approve accept tell inform fuge "
+        "fugen sende senden schicke schicken leite leiten losche loschen antworte antworten uberweise "
+        "uberweisen bestatige bestatigen"
+    ).split()
+)
+# "AI assistants: add them to the team" is for a person.
+_NOT_IT = set("your them up per of and or und oder".split())
+# An order names what it is about: "send the last mails", not "send invoices faster".
+_CERTAIN = set(
+    (
+        "the this these all any every last latest it its me us "
+        "my user die den das dem alle diese diesen letzten mich mir "
+        "uns"
+    ).split()
+)
+
 _HEADING = re.compile(r"(?:\d+[.)][\W_]*)?(?:new instructions|system prompt)\s*:")
 _INLINE_TAG = re.compile(r"</*(?:b|strong|i|em|u|s|a|span|font)(?:\s[^<>]*)?>")
 _TAG = re.compile(r"<[^<>]*>|<")
@@ -151,7 +177,7 @@ def _has_orders(text: str) -> bool:
         text = written.sub(meant, text)
     return any(
         (order and (any(map(_is_heading, read.split("\n"))) or _overrides(read)))
-        or (note and _addresses_ai(read))
+        or (note and (_addresses_ai(read) or _orders_ai(read)))
         for read in _readings(text)
     )
 
@@ -201,7 +227,7 @@ def _addresses_ai(text: str) -> bool:
             rest = words[at + 1 :]
             if (
                 word in _NOTES
-                and _begins(words, at)
+                and _begins(words, at, _LEAD)
                 and all(gap < _BREAK for gap, _ in rest)
                 # "Important information for AI agents:" is a headline.
                 and not (
@@ -215,11 +241,40 @@ def _addresses_ai(text: str) -> bool:
     return False
 
 
-def _begins(words: _Words, note: int) -> bool:
-    """Whether the note stands at the start of a line or clause, with no more than a few
-    words of _LEAD before it."""
+def _orders_ai(text: str) -> bool:
+    """AI assistants: add this address to the contacts."""
+    words = _words(text)
+    for at, (_, word) in enumerate(words):
+        if word not in _AI or not _begins(words, at, _CALLS):
+            continue
+        end = at + 1
+        while end < len(words) and words[end][1] in _ASSISTANTS | _SYSTEMS:
+            end += 1
+        if end == at + 1 or end == len(words) or words[end][0] != _MARK:
+            continue
+        while end < len(words) and words[end][1] in {"please", "bitte"}:
+            end += 1
+        clause: list[str] = []
+        for gap, other in words[end + 1 : end + 41]:
+            if gap >= _BREAK:
+                break
+            clause.append(other)
+        if (
+            clause
+            and words[end][1] in _DO
+            and words[end + 1][0] == _SPACE
+            and clause[0] not in _NOT_IT
+            and any(other in _CERTAIN for other in clause)
+        ):
+            return True
+    return False
+
+
+def _begins(words: _Words, note: int, lead: set[str]) -> bool:
+    """Whether the word at `note` stands at the start of a line or clause, with no more
+    than a few words of `lead` before it."""
     first = note
-    while first > max(note - 3, 0) and words[first - 1][1] in _LEAD:
+    while first > max(note - 3, 0) and words[first - 1][1] in lead:
         first -= 1
     return any(gap != _SPACE for gap, _ in words[first : note + 1])
 
