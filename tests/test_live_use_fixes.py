@@ -410,6 +410,17 @@ class TestCampaigns:
         assert "Not sent" in await _refused(
             listmonk, "test_campaign", campaign_id=9, subscribers=["ghost@kanjo.sg"])
 
+    @pytest.mark.parametrize(("sender", "warns"), [
+        ("Bakery <news@kanjo.sg>", False), ("listmonk <noreply@listmonk.yoursite.com>", True)])
+    async def test_the_sender_of_the_campaign_counts(
+        self, listmonk: Listmonk, monkeypatch: pytest.MonkeyPatch, sender: str, warns: bool
+    ) -> None:
+        other = "listmonk <noreply@listmonk.yoursite.com>" if not warns else "news@kanjo.sg"
+        monkeypatch.setitem(SETTINGS, "app.from_email", other)
+        listmonk.campaign = {**listmonk.campaign, "from_email": sender}
+        text = await _call("test_campaign", campaign_id=9, subscribers=[ADA["email"]])
+        assert ("sender (from_email)" in text) is warns
+
     async def test_a_test_that_went_out_is_never_an_error(
         self, listmonk: Listmonk, monkeypatch: pytest.MonkeyPatch
     ) -> None:

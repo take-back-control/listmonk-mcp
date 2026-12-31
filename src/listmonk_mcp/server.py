@@ -497,12 +497,17 @@ def _sample_settings(settings: dict[str, Any]) -> list[str]:
     return left
 
 
-async def _undelivered_note(client: ListmonkClient) -> str:
+async def _undelivered_note(client: ListmonkClient, campaign_id: int) -> str:
     """Listmonk takes mail also when it has no real mail server to give it to."""
     # The mail is on its way: nothing here may turn that into an error, or somebody sends it twice.
     try:
-        answer = await asyncio.wait_for(client.get_settings(), 5)
-        left = _sample_settings(answer.get("data") or {})
+        answers = await asyncio.wait_for(
+            asyncio.gather(client.get_settings(), client.get_campaign(campaign_id)), 5)
+        settings, campaign = (answer.get("data") or {} for answer in answers)
+        # The campaign's own sender counts, not the one that new campaigns get.
+        sender = campaign.get("from_email") or settings.get("app.from_email")
+        left = _sample_settings({**settings, "app.from_email": sender})
+        left = ["sender (from_email)" if name.startswith("sender") else name for name in left]
     except Exception:
         return ""
     if not left:
@@ -2035,7 +2040,7 @@ async def send_campaign(campaign_id: int, subject: str, ctx: Context) -> str:  #
         await client.send_campaign(campaign_id, approve)
 
         started = f"Started sending campaign {campaign_id}. get_campaign shows how many got it."
-        return started + await _undelivered_note(client)
+        return started + await _undelivered_note(client, campaign_id)
 
     return await safe_execute_async(_send_campaign_logic)  # type: ignore[no-any-return]
 
@@ -2059,7 +2064,7 @@ async def schedule_campaign(campaign_id: int, send_at: str, subject: str, ctx: C
         client = get_client()
         await client.schedule_campaign(campaign_id, send_at, approve)
 
-        return f"Successfully scheduled campaign {campaign_id} for {send_at}" + await _undelivered_note(client)
+        return f"Successfully scheduled campaign {campaign_id} for {send_at}" + await _undelivered_note(client, campaign_id)
 
     return await safe_execute_async(_schedule_campaign_logic)  # type: ignore[no-any-return]
 
@@ -2100,7 +2105,7 @@ async def test_campaign(campaign_id: int, subscribers: list[str]) -> str:
             raise ToolError(not_sent)
         await client.test_campaign(campaign_id, known)
         sent = f"Successfully queued test send of campaign {campaign_id} to: {', '.join(known)}"
-        return (f"{sent}. {not_sent}" if unknown else sent) + await _undelivered_note(client)
+        return (f"{sent}. {not_sent}" if unknown else sent) + await _undelivered_note(client, campaign_id)
 
     return await safe_execute_async(_test_campaign_logic)  # type: ignore[no-any-return]
 
