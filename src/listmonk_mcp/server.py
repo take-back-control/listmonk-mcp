@@ -764,7 +764,10 @@ async def add_subscribers(
         added = bool(new) or any(set(lists) - set(on) for on in there_on.values())
         if added and not broken:
             said.append(f"Added to lists {lists} as {label}{note}. No opt-in email was sent.")
-            left = [i for i, on in there_on.items() if any(on.get(n) == "unsubscribed" for n in lists)]
+            left = [
+                i for i, on in there_on.items()
+                if known[i].get("status") != "blocklisted" and any(on.get(n) == "unsubscribed" for n in lists)
+            ]
             if left:
                 said.append(
                     f"Not added again, because they had unsubscribed: IDs {left}. For someone who asked to "
@@ -1430,7 +1433,7 @@ def _gets_campaigns(lst: dict[str, Any]) -> str:
     if counts is None:
         return ""
     out = {"unsubscribed", "unconfirmed"} if lst.get("optin") == "double" else {"unsubscribed"}
-    return f" | Get campaigns: {sum(v for k, v in counts.items() if k not in out)}"
+    return f" | Get campaigns: at most {sum(v for k, v in counts.items() if k not in out)}"
 
 
 def _may_be_sent(list_id: Any) -> str:
@@ -1448,7 +1451,8 @@ async def get_mailing_lists() -> str:
 
     Returns their IDs, names, subscriber counts, types, opt-in, status, tags and creation dates.
     The first count includes people who unsubscribed; "Get campaigns" leaves them out, and on a
-    double opt-in list also those who have not confirmed. "May be sent to" says whether this
+    double opt-in list also those who have not confirmed. Someone blocklisted who was added
+    afterwards still counts but gets nothing; get_campaign counts exactly. "May be sent to" says whether this
     server can send to the list; it is missing when the server sends nothing.
     """
     async def _get_lists_logic() -> str:
@@ -1882,7 +1886,8 @@ async def create_campaign(
         tags: Campaign tags
         from_email: Sender, such as "Bakery <news@example.org>". Without it the one from the settings.
         copy_of: ID of a campaign to start from. Its text, content type, template, sender, tags,
-            headers and attachments are taken over unless given here; replace_in_campaign_body
+            headers and attachments are taken over unless given here. Not for type optin;
+            for a visual one a template_id replaces the content. replace_in_campaign_body
             then changes single words. That campaign stays as it is.
     """
     async def _create_campaign_logic() -> str:

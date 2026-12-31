@@ -844,6 +844,11 @@ class ListmonkClient:
         base: dict[str, Any] = {}
         if copy_of is not None:
             base = (await self.get_campaign(copy_of)).get("data") or {}
+            if "optin" in (type, base.get("type")):
+                raise RequestValidationError(
+                    "Listmonk writes the text of an opt-in campaign itself, so there is nothing to copy. "
+                    'Create one with type "optin" and without copy_of. Nothing was created.'
+                )
             saved_type = base.get("content_type") or "richtext"
             if content_type not in (None, saved_type) and not body:
                 raise RequestValidationError(
@@ -864,9 +869,14 @@ class ListmonkClient:
         if base:
             data["media"] = self._saved_campaign_fields(base)["media"]
             data["attribs"] = base.get("attribs") or {}
-            kept = ["messenger", "headers", "from_email", "template_id"]
-            # A new body has no use for the old plain text or the old blocks.
-            kept += [] if body else ["body", "body_source", "altbody"]
+            kept = ["messenger", "headers", "from_email"]
+            visual = content_type == "visual"
+            # Its template is only where a visual campaign got its content from.
+            kept += [] if visual else ["template_id"]
+            # A new body has no use for the old plain text or the old blocks, and the
+            # content of a new visual template comes only into an empty campaign.
+            renewed = body or (visual and template_id is not None)
+            kept += [] if renewed else ["body", "body_source", "altbody"]
             data |= {key: base[key] for key in kept if base.get(key)}
 
         if body:

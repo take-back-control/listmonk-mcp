@@ -457,7 +457,7 @@ async def test_a_wrong_value_is_answered_with_the_allowed_ones(
 
 
 async def test_the_list_overview_shows_what_tidying_up_needs(listmonk: Listmonk) -> None:
-    assert ("- ID: 3 | Harbour News | Subscribers: 2 (confirmed 57, unconfirmed 2, unsubscribed 8) | Get campaigns: 57 | Type: public | Opt-in: double | "
+    assert ("- ID: 3 | Harbour News | Subscribers: 2 (confirmed 57, unconfirmed 2, unsubscribed 8) | Get campaigns: at most 57 | Type: public | Opt-in: double | "
             "Status: archived | Tags: old | Created: 2024-05-06") in await _call("get_mailing_lists")
 
 
@@ -571,6 +571,23 @@ async def test_a_campaign_starts_from_another(listmonk: Listmonk) -> None:
     assert sent["body"] == "New" and "altbody" not in sent and sent["tags"] == []
     assert "give the body too" in await _refused(
         listmonk, "create_campaign", name="E", subject="E", lists=[3], copy_of=9, content_type="plain")
+
+
+async def test_what_cannot_be_copied_is_not(listmonk: Listmonk) -> None:
+    new = {"name": "E", "subject": "E", "lists": [3], "copy_of": 9}
+    assert "nothing to copy" in await _refused(listmonk, "create_campaign", type="optin", **new)
+    listmonk.campaign["type"] = "optin"
+    assert "nothing to copy" in await _refused(listmonk, "create_campaign", **new)
+    listmonk.campaign |= {"type": "regular", "content_type": "visual", "body_source": "{}", "template_id": 4}
+    await _call("create_campaign", **new)
+    sent = listmonk.writes.pop()[2]
+    assert sent["body_source"] == "{}" and "template_id" not in sent
+    await _call("create_campaign", template_id=4, **new)
+    sent = listmonk.writes.pop()[2]
+    assert sent["template_id"] == 4 and "body" not in sent and "body_source" not in sent
+    listmonk.campaign["content_type"] = "html"
+    await _call("create_campaign", content_type="visual", body="<p>x</p>", **new)
+    assert "template_id" not in listmonk.writes.pop()[2]
 
 
 async def test_a_list_says_whether_it_may_be_sent_to(listmonk: Listmonk, monkeypatch: pytest.MonkeyPatch) -> None:
