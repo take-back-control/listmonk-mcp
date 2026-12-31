@@ -66,6 +66,8 @@ class Listmonk:
                 return self.no(400, f"Only active campaigns can be {body['status']}.")
             if path == "/subscribers/lists" and 999 in body["target_list_ids"]:
                 return self.no(500, "pq: insert violates foreign key SECRET")
+            if (request.method, path) == ("POST", "/lists"):
+                return self.ok({"id": 5, **body})
             return self.ok(self.campaign if path.startswith("/campaigns") else True)
         self.queries.append(dict(request.url.params))
         match path.strip("/").split("/"):
