@@ -6,8 +6,12 @@ import json
 import re
 from typing import Any, Final
 
-_ACTION: Final = re.compile(r"\{\{.*?\}\}", re.DOTALL)
-_FIELD: Final = re.compile(r"\$?\.Subscriber\.(Attribs|Name|FirstName|LastName|Email)\b")
+_ACTION: Final = re.compile(r"\{\{(-?\s)?(.*?)(\s-?)?\}\}", re.DOTALL)
+_READER: Final = re.compile(r"(?:\$\w*)?\.Subscriber\b")
+_NOT_PRINTED: Final = re.compile(
+    r"(?:if|else|end|with|range|define|block|template|break|continue)\b|/\*|\$\w*\s*:?=(?!=)"
+)
+_UNKNOWN: Final = re.compile(r"\{\{[^}]*\.(CreatedAt|UpdatedAt|Lists)\b")
 _SUBJECT: Final = re.compile(r"<p>=subject=(.*?)=end=</p>", re.DOTALL)
 
 
@@ -16,24 +20,47 @@ def _encoded(text: str) -> str:
     return f'(b64dec "{base64.b64encode(text.encode()).decode()}")'
 
 
-def for_reader(text: str, reader: dict[str, Any]) -> str:
-    """``text`` with the values of ``reader`` where it names a field of its reader."""
+def has_code(text: str) -> bool:
+    """Listmonk's own rule. Other text is sent as it is."""
+    return "}}" in text.partition("{{")[2]
+
+
+def with_reader(body: str, reader: dict[str, Any], *, markdown: bool) -> str:
+    """``body`` after a line that names the values of ``reader``."""
     name = str(reader.get("name") or "")
     # Listmonk's own rule: the first and the last part with more than two bytes.
     parts = [part for part in name.split(" ") if len(part.encode()) > 2] or [name]
     values = {
-        "Attribs": f"(fromJson {_encoded(json.dumps(reader.get('attribs') or {}))})",
-        "Name": _encoded(name),
-        "FirstName": _encoded(parts[0]),
-        "LastName": _encoded(parts[-1]),
-        "Email": _encoded(str(reader.get("email") or "")),
+        "Name": name, "FirstName": parts[0], "LastName": parts[-1],
+        "Email": reader.get("email") or "", "Status": reader.get("status") or "", "UUID": reader.get("uuid") or "",
     }
-    return _ACTION.sub(lambda action: _FIELD.sub(lambda field: values[field[1]], action[0]), text)
+    fields = " ".join(f'"{field}" {_encoded(str(value))}' for field, value in values.items())
+    attributes = f"(fromJson {_encoded(json.dumps(reader.get('attribs') or {}))})"
+    line = f'{{{{ $mcpReader := dict "ID" {int(reader.get("id") or 0)} {fields} "Attribs" {attributes} }}}}'
+    # Markdown leaves the quotes alone only inside HTML.
+    return f"<div>{line}</div>\n\n{for_reader(body)}" if markdown else line + for_reader(body)
+
+
+def for_reader(text: str) -> str:
+    return _ACTION.sub(lambda action: _READER.sub("$mcpReader", action[0]), text)
+
+
+def unknown_fields(text: str) -> list[str]:
+    """What a campaign says about its reader and a preview cannot fill in."""
+    return sorted(set(_UNKNOWN.findall(text)))
+
+
+def _shown(action: re.Match[str]) -> str:
+    left, code, right = action[1] or " ", action[2], action[3] or " "
+    if _NOT_PRINTED.match(code) or not code:
+        return action[0]
+    return f'{{{{{left}ternary "<no value>" ({code}) (kindIs "invalid" ({code})){right}}}}}'
 
 
 def with_subject(body: str, subject: str) -> str:
-    """Listmonk fills in only the body, so the subject goes along at its end."""
-    return f"{body}\n\n<p>=subject={subject}=end=</p>\n"
+    """Listmonk fills in only the body, so the subject goes along at its end. In a body
+    a missing value shows as nothing, in a subject as ``<no value>``."""
+    return f"{body}\n\n<p>=subject={_ACTION.sub(_shown, subject)}=end=</p>\n"
 
 
 def split_subject(page: str) -> tuple[str, str | None]:
