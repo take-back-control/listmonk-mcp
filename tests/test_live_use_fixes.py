@@ -270,6 +270,9 @@ class TestPeople:
         assert "readers get the HTML code" in text and text.endswith(listmonk.preview)
         listmonk.campaign["status"] = "finished"
         assert "Would go to" not in await _call("get_campaign", campaign_id=9)
+        assert "fills in the subject" not in text
+        listmonk.campaign["subject"] = "Hi {{ .Subscriber.FirstName }}"
+        assert "fills in the subject" in await _call("preview_existing_campaign", campaign_id=9)
 
     def test_the_text_of_untidy_pages(self) -> None:
         page = "<html><head><title>x</title><style>a{}</style><body><p>Hello</p></body></html>"
@@ -592,7 +595,9 @@ async def test_what_cannot_be_copied_is_not(listmonk: Listmonk) -> None:
 
 async def test_a_list_says_whether_it_may_be_sent_to(listmonk: Listmonk, monkeypatch: pytest.MonkeyPatch) -> None:
     assert "May be sent to" not in await _call("get_mailing_lists")
+    assert "LISTMONK_MCP_SEND_LISTS" not in await _call("create_mailing_list", name="N")
     monkeypatch.setattr(server._config, "send_lists", "4")
+    assert "LISTMONK_MCP_SEND_LISTS" in await _call("create_mailing_list", name="N")
     assert "May be sent to: no" in await _call("get_mailing_lists")
     monkeypatch.setattr(server._config, "send_lists", "3")
     assert "May be sent to: yes" in await _call("get_mailing_lists")

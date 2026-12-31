@@ -26,6 +26,8 @@ public release; its changes are relative to 0.4.1.
 - `patch_subscriber` answers with the lists of the person afterwards.
 - A refused test send names the setting that allows an address, `LISTMONK_MCP_TEST_RECIPIENTS`, and says that adding a subscriber does not help.
 - `change_campaign_status` says so when the campaign already has the status asked for. Before, a draft set to draft was an error.
+- `create_mailing_list` says when this server may not send to the new list.
+- `create_campaign` shows how to write a condition, such as a text in the language of the reader.
 - `remove_subscriber` says what it deletes, and `preview_existing_campaign` that its reader is made up.
 
 ### Fixed

@@ -1513,7 +1513,13 @@ async def create_mailing_list(
 
         list_data = result.get("data", {})
         list_id = list_data.get("id", "unknown")
-        return f"Successfully created mailing list '{name}' (ID: {list_id})"
+        allowed = _config.send_list_set() if _config is not None else frozenset()
+        closed = (
+            " This server may not send to it until its operator adds the ID to LISTMONK_MCP_SEND_LISTS."
+            if allowed and list_id not in allowed
+            else ""
+        )
+        return f"Successfully created mailing list '{name}' (ID: {list_id}).{closed}"
 
     return await safe_execute_async(_create_list_logic)  # type: ignore[no-any-return]
 
@@ -1829,6 +1835,8 @@ async def preview_existing_campaign(
             f"Campaign ID: {campaign_id}\nFrom: {campaign.get('from_email') or 'not known'}\n"
             f"Subject: {campaign.get('subject')}"
         ]
+        if "{{" in str(campaign.get("subject")):
+            parts[0] += "\n(Listmonk fills in the subject only when it sends.)"
         parts.append(await _recipients(client, campaign))
         parts.append(f"```html\n{page}\n```" if as_html else f"Text:\n{page.strip() if plain else page_text(page)}")
         # Listmonk puts its default HTML template around a plain campaign too.
@@ -1879,7 +1887,10 @@ async def create_campaign(
         content_type: Content type, richtext if left out
         body: Campaign content body. {{ .Subscriber.FirstName }} is the reader's first name,
             {{ .Subscriber.Attribs.city }} an attribute, {{ UnsubscribeURL }} the unsubscribe
-            link, which most templates have already.
+            link, which most templates have already. With a condition:
+            {{ if eq .Subscriber.Attribs.lang "de" }}Hallo{{ else }}Hello{{ end }}, for a number
+            {{ if ge (float64 .Subscriber.Attribs.donated) 100.0 }}Thank you{{ end }}. The subject
+            can have the same.
         template_id: Template of type campaign. Without it the default one.
             For content_type plain it must have no HTML: readers would see the code.
             For content_type visual it must be of type campaign_visual, with no body: its content
