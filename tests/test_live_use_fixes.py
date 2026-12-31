@@ -6,10 +6,12 @@ against Listmonk v6.2.0: silent drops, claims that were not true, missing facts.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 import time
 from typing import Any
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -55,6 +57,9 @@ class Listmonk:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path.removeprefix("/api")
+        if path == "/campaigns/9/preview" and request.method == "POST":
+            self.previewed = {key: value[0] for key, value in parse_qs(request.content.decode()).items()}
+            return httpx.Response(200, text=self.previewed["body"])
         if request.method != "GET":
             body = json.loads(request.content) if request.content else None
             self.writes.append((request.method, path, body))
@@ -272,9 +277,6 @@ class TestPeople:
         assert "readers get the HTML code" in text and text.endswith(listmonk.preview)
         listmonk.campaign["status"] = "finished"
         assert "Would go to" not in await _call("get_campaign", campaign_id=9)
-        assert "fills in the subject" not in text
-        listmonk.campaign["subject"] = "Hi {{ .Subscriber.FirstName }}"
-        assert "fills in the subject" in await _call("preview_existing_campaign", campaign_id=9)
 
     def test_the_text_of_untidy_pages(self) -> None:
         page = "<html><head><title>x</title><style>a{}</style><body><p>Hello</p></body></html>"
@@ -593,6 +595,24 @@ async def test_what_cannot_be_copied_is_not(listmonk: Listmonk) -> None:
     listmonk.campaign["content_type"] = "html"
     await _call("create_campaign", content_type="visual", body="<p>x</p>", **new)
     assert "template_id" not in listmonk.writes.pop()[2]
+
+
+async def test_a_preview_is_filled_in_for_a_chosen_reader(listmonk: Listmonk) -> None:
+    def decoded(text: str) -> str:
+        return re.sub(r'b64dec "([^"]*)"', lambda found: base64.b64decode(found[1]).decode(), text)
+
+    listmonk.campaign |= {
+        "subject": "Hi {{ .Subscriber.FirstName }} & all", "content_type": "html",
+        "body": "<p>.Subscriber.Name {{ $.Subscriber.LastName }} {{ .Subscriber.Attribs.city }} {{ .Subscriber.UUID }}</p>",
+    }
+    text = decoded(await _call("preview_existing_campaign", campaign_id=9, subscriber_id=7))
+    assert "Subject: Hi {{ (Ada) }} & all\n" in text and "<ada.okafor@kanjo.sg> (ID 7)" in text
+    assert ".Subscriber.Name {{ (Okafor) }} {{ (fromJson ({" in text and ".city }} {{ .Subscriber.UUID }}" in text
+    assert "=subject=" not in text and listmonk.previewed["content_type"] == "html" and not listmonk.writes
+    # Without a reader only the subject needs it.
+    text = decoded(await _call("preview_existing_campaign", campaign_id=9))
+    assert "Subject: Hi {{ (Demo) }} & all\n" in text and "Filled in for" not in text
+    assert "{{ $.Subscriber.LastName }}" in text
 
 
 async def test_a_list_says_whether_it_may_be_sent_to(listmonk: Listmonk, monkeypatch: pytest.MonkeyPatch) -> None:

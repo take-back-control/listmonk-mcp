@@ -15,6 +15,7 @@ public release; its changes are relative to 0.4.1.
 - `search_subscribers` takes `attributes`, several that must all match, such as city and bread.
 - `search_subscribers` takes `subscription_status`, and an attribute search on one list says how many are confirmed, unconfirmed and unsubscribed there.
 - `update_subscribers` sets the same attributes for up to 100 people in one call. If you switched off `update_subscriber`, list `update_subscribers` in `LISTMONK_MCP_DISABLED_TOOLS` too.
+- `preview_existing_campaign` takes `subscriber_id` and shows the campaign as that person gets it, with their attributes. Nothing is sent or saved.
 - `create_campaign` takes `copy_of`, the ID of a campaign to start from.
 - `get_mailing_lists` says how many people get campaigns, and which lists this server may send to.
 
@@ -26,9 +27,10 @@ public release; its changes are relative to 0.4.1.
 - `patch_subscriber` answers with the lists of the person afterwards.
 - A refused test send names the setting that allows an address, `LISTMONK_MCP_TEST_RECIPIENTS`, and says that adding a subscriber does not help.
 - `change_campaign_status` says so when the campaign already has the status asked for. Before, a draft set to draft was an error.
+- `preview_existing_campaign` fills in the subject too. Before, it showed the code of a subject with a name or a condition.
 - `create_mailing_list` says when this server may not send to the new list.
 - `create_campaign` shows how to write a condition, such as a text in the language of the reader.
-- `remove_subscriber` says what it deletes, and `preview_existing_campaign` that its reader is made up.
+- `remove_subscriber` says what it deletes, and `preview_existing_campaign` that its reader is made up unless you name one.
 
 ### Fixed
 

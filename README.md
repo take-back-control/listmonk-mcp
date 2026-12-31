@@ -63,7 +63,7 @@ package, not this fork. Use the container image or run it from source.
 | `list_bounces` | read | List bounce records with pagination and filtering. |
 | `manage_subscriber_lists` | write · destructive | Bulk add / remove / unsubscribe subscribers from lists. |
 | `patch_subscriber` | write · destructive | Patch a subscriber's lists or status (more surgical than update_subscriber). |
-| `preview_existing_campaign` | read | Show an existing campaign as readers will get it, without sending it: the text with its links, and how many people it would go to. |
+| `preview_existing_campaign` | read | Show an existing campaign as readers will get it, without sending it: the text with its links, and how many people it would go to. With `subscriber_id` as that person gets it. |
 | `preview_template_body` | read | Render a preview of an unsaved template body. |
 | `reload_app` | write · additive | Trigger a hot-reload of the Listmonk app (re-reads settings). |
 | `remove_subscriber` | write · destructive | Remove a subscriber from Listmonk. |

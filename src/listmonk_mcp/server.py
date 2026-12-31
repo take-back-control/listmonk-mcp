@@ -51,6 +51,7 @@ from .config import (
 )
 from .exceptions import safe_execute_async
 from .page_text import page_text
+from .reader_preview import for_reader, split_subject, with_subject
 from .suspicious import is_suspicious
 from .tool_access import ToolAccess, reads
 
@@ -1814,29 +1815,45 @@ Body:
 async def preview_existing_campaign(
     campaign_id: Annotated[int, Field(gt=0)],
     as_html: bool = False,
+    subscriber_id: Annotated[int, Field(gt=0)] | None = None,
 ) -> str:
     """
     Show an existing campaign as readers will get it, without sending it: the
     text with its links, the sender, and how many people it would go to
-    (get_list_subscribers_tool names them). Listmonk fills it in for a made-up
-    reader called Demo; it has no preview for a real one.
+    (get_list_subscribers_tool names them). Without subscriber_id it is filled
+    in for a made-up reader called Demo, who has no attributes of yours.
 
     Args:
         campaign_id: ID of the campaign
+        subscriber_id: Fill in the name, address and attributes of this person, to check
+            a condition. Only what the template itself says to a reader stays as for Demo.
         as_html: The full HTML instead of the text, to check the design
     """
 
     async def _preview_campaign_logic() -> str:
         client = get_client()
         campaign = (await client.get_campaign(campaign_id)).get("data") or {}
-        page = (await client.get_campaign_preview(campaign_id)).get("text", "")
+        subject = str(campaign.get("subject"))
+        body = str(campaign.get("body") or "")
+        reader = {"name": "Demo Subscriber", "email": "demo@listmonk.app"}
+        if subscriber_id is not None:
+            reader = (await client.get_subscriber(subscriber_id)).get("data") or {}
+            body = for_reader(body, reader)
+        if subscriber_id is not None or "{{" in subject:
+            filled = with_subject(body, for_reader(subject, reader))
+            kind = str(campaign.get("content_type") or "richtext")
+            answer = await client.preview_campaign_body(campaign_id, filled, kind)
+            page, shown = split_subject(answer.get("text", ""))
+            subject = subject if shown is None else shown
+        else:
+            page = (await client.get_campaign_preview(campaign_id)).get("text", "")
         plain = campaign.get("content_type") == "plain"
         parts = [
             f"Campaign ID: {campaign_id}\nFrom: {campaign.get('from_email') or 'not known'}\n"
-            f"Subject: {campaign.get('subject')}"
+            f"Subject: {subject}"
         ]
-        if "{{" in str(campaign.get("subject")):
-            parts[0] += "\n(Listmonk fills in the subject only when it sends.)"
+        if subscriber_id is not None:
+            parts[0] += f"\nFilled in for: {reader.get('name') or '-'} <{reader.get('email')}> (ID {subscriber_id})"
         parts.append(await _recipients(client, campaign))
         parts.append(f"```html\n{page}\n```" if as_html else f"Text:\n{page.strip() if plain else page_text(page)}")
         # Listmonk puts its default HTML template around a plain campaign too.

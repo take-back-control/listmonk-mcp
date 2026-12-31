@@ -1077,6 +1077,11 @@ class ListmonkClient:
         """Get the campaign preview, an HTML page returned under "text"."""
         return await self._request("GET", f"/api/campaigns/{campaign_id}/preview")
 
+    async def preview_campaign_body(self, campaign_id: int, body: str, content_type: str) -> dict[str, Any]:
+        """The same page with another body, which is not saved."""
+        data = {"body": body, "content_type": content_type}
+        return await self._request("POST", f"/api/campaigns/{campaign_id}/preview", form_data=data)
+
     async def test_campaign(
         self,
         campaign_id: int,
