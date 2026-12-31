@@ -47,12 +47,19 @@ def _no_answer(error: httpx.RequestError, changes: bool) -> str:
 
 def _status_text(status: int) -> str:
     """What a status without a usable message means, and what to do next."""
+    if status == 401:
+        return (
+            "Listmonk does not accept this server's API user (HTTP 401). Whoever runs the server must check "
+            "LISTMONK_MCP_USERNAME and LISTMONK_MCP_PASSWORD; trying again does not help."
+        )
     if status == 413:
         return "This is too large for Listmonk or the proxy before it (HTTP 413)."
     if status == 429:
         return f"Listmonk gets too many requests (HTTP 429). {_AGAIN_SOON}"
     if status in (502, 503, 504):
         return f"Listmonk is not available right now (HTTP {status}). {_AGAIN}"
+    if status >= 500:
+        return f"Listmonk had an internal error (HTTP {status}); its log says more."
     return f"Listmonk returned HTTP {status}"
 
 
@@ -469,7 +476,10 @@ class ListmonkClient:
         # must not see. Neither the message nor the body is kept or logged.
         status = response.status_code
         raw = response_data.get("message") if isinstance(response_data, dict) else None
-        error_message = raw if isinstance(raw, str) and raw else _status_text(status)
+        # Listmonk says "invalid session" for a wrong password.
+        error_message = raw if isinstance(raw, str) and raw and status != 401 else _status_text(status)
+        if status == 403:
+            error_message += ". The role of this server's API user in Listmonk decides what it may do."
         if status >= 500 or _DB_ERROR_TEXT.search(error_message):
             ref = uuid.uuid4().hex[:12]
             logger.warning("Listmonk returned HTTP %d; detail withheld (ref %s)", status, ref)

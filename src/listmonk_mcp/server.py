@@ -687,7 +687,7 @@ async def add_subscriber(
 def _is_down(error: ListmonkAPIError) -> bool:
     """Whether the next person would fail too. A refused one says nothing about the next."""
     return isinstance(error, ListmonkServerError) or any(
-        said in str(error) for said in ("Try again", "may have applied", "web page instead")
+        said in str(error) for said in ("Try again", "may have applied", "web page instead", "HTTP 401")
     )
 
 

@@ -198,6 +198,9 @@ class TestRetries:
             (413, "<html>nginx</html>", "too large"),
             (429, "", "in a minute"),
             (503, "<html>nginx</html>", "not available right now"),
+            (401, '{"message": "invalid session"}', "LISTMONK_MCP_PASSWORD"),
+            (403, '{"message": "permission denied: campaigns:send"}', "campaigns:send. The role of"),
+            (500, '{"message": "pq: a secret"}', "internal error \\(HTTP 500\\)"),
             (504, "", "check before repeating"),
         ],
     )
